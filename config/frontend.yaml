@@ -1,0 +1,9 @@
+%YAML:1.0
+---
+# 前端参数。pyramid_levels 为金字塔层数，max_pixels 为每层参与跟踪的像素上限。
+pyramid_levels: 4
+max_pixels_per_level: 3000
+gradient_threshold: 10.0
+huber_delta: 5.0
+max_iterations: 10
+lm_lambda_init: 0.001

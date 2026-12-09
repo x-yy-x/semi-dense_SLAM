@@ -1,0 +1,10 @@
+%YAML:1.0
+---
+# 运行参数。命令行参数优先于本文件。
+source: tum
+path: data/rgbd_dataset_freiburg1_xyz
+usb_index: 0
+output: results
+max_width: 640
+fps: 30.0
+display: 1

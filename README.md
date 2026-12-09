@@ -1,0 +1,38 @@
+# semi-dense_SLAM
+
+单目半稠密视觉 SLAM 系统：直接法位姿跟踪 + 半稠密深度建图，支持回环检测与 ORB 地标全局 BA（Ceres 可选）。
+
+## 文档
+
+- [技术方案](docs/技术方案.md)
+- [协作规范](docs/协作规范.md)
+- [启动说明](启动说明.md)
+
+## 快速开始
+
+```powershell
+# 1. 设置 OpenCV 路径（示例，按本机实际位置修改）
+$env:OpenCV_DIR = "<OpenCV目录>/build"
+
+# 2. 配置与编译
+cmake --preset windows-msvc
+cmake --build --preset release
+
+# 3. 在 TUM 序列上运行
+./build/src/app/Release/slam_app.exe --source=tum --path=data/rgbd_dataset_freiburg1_xyz --camera=config/camera_tum_fr1.yaml --output=results
+```
+
+当前仓库是可编译的骨架：跟踪、建图、回环先用 Mock 实现，用于打通数据流和接口；真实算法由三个模块分别填充。
+
+## 目录
+
+```text
+include/sdslam/   公开头文件（core / camera / frontend / mapping）
+src/              各模块实现与 app
+tests/            单元测试
+scripts/          标定、评测、数据下载
+config/           相机与算法参数
+docs/             技术方案与协作规范
+data/             数据集（不提交）
+results/          轨迹、点云、日志（不提交）
+```

@@ -1,0 +1,15 @@
+%YAML:1.0
+---
+# TUM RGB-D freiburg1 序列标定参数，来自数据集官方标定。
+image_width: 640
+image_height: 480
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 517.306, 0.0, 318.643, 0.0, 516.469, 255.313, 0.0, 0.0, 1.0 ]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0.262383, -0.953739, -0.005430, 0.002727, 1.163360 ]

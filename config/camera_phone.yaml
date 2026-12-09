@@ -1,0 +1,16 @@
+%YAML:1.0
+---
+# 手机摄像头标定结果占位。运行 scripts/calibrate.py 后会覆盖本文件。
+# 标定必须在最终推流分辨率、固定对焦、关闭电子防抖的条件下完成。
+image_width: 640
+image_height: 480
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 520.0, 0.0, 320.0, 0.0, 520.0, 240.0, 0.0, 0.0, 1.0 ]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0.0, 0.0, 0.0, 0.0, 0.0 ]

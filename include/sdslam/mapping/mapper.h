@@ -1,0 +1,37 @@
+#pragma once
+
+#include "sdslam/core/types.h"
+
+namespace sdslam {
+
+// 建图接口。实现者只依赖 core 的类型与当前位姿，不感知前端内部。
+// process：关键帧判定 + 深度初始化/更新；满足条件时返回新的关键帧。
+// update：非关键帧，用当前帧更新参考关键帧的深度滤波。
+class Mapper {
+public:
+    virtual ~Mapper() = default;
+    virtual KeyframePtr process(const Frame& frame,
+                                const SE3& pose,
+                                const Keyframe& reference) = 0;
+    virtual void update(const Frame& frame, const SE3& pose) = 0;
+};
+
+// 骨架阶段的占位实现：每 every_n 帧生成一个常数深度的关键帧。
+class MockMapper : public Mapper {
+public:
+    explicit MockMapper(int every_n = 10) : every_n_(every_n) {}
+
+    KeyframePtr process(const Frame& frame,
+                        const SE3& pose,
+                        const Keyframe& reference) override;
+    void update(const Frame& frame, const SE3& pose) override;
+
+private:
+    int every_n_ = 10;
+    int frame_count_ = 0;
+};
+
+// 生成一张固定逆深度的深度图，供骨架与单元测试使用。
+DepthMap makeConstantDepth(int width, int height, float rho, float sigma);
+
+}  // namespace sdslam

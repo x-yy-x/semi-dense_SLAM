@@ -1,0 +1,41 @@
+# 构建产物
+build/
+out/
+install/
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+CMakeUserPresets.json
+
+# 编译中间文件
+*.obj
+*.o
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.tlog
+*.lastbuildstate
+
+# 数据集与结果：目录保留，内容不提交
+data/*
+!data/.gitkeep
+results/*
+!results/.gitkeep
+
+# 第三方下载内容
+third_party/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 系统文件
+.DS_Store
+Thumbs.db
