@@ -17,6 +17,7 @@ public:
     // 返回分配的关键帧编号。
     int addKeyframe(const KeyframePtr& keyframe);
     std::vector<KeyframePtr> keyframes() const;
+    KeyframePtr keyframe(int id) const;
     size_t size() const;
 
     void updatePose(int id, const SE3& T_wc);

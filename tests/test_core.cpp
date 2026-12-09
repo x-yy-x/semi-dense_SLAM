@@ -5,6 +5,7 @@
 #include <opencv2/core.hpp>
 
 #include "sdslam/core/camera.h"
+#include "sdslam/core/geometry.h"
 #include "sdslam/core/map.h"
 
 #define CHECK(condition)                                                     \
@@ -49,6 +50,36 @@ int main() {
 
     map.updatePose(id, sdslam::SE3::Identity());
     CHECK(map.keyframes().front()->T_wc.isApprox(sdslam::SE3::Identity()));
+
+    // 4. SO(3)/SE(3)/Sim(3) 指数对数往返。
+    const Eigen::Vector3d omega(0.1, -0.2, 0.3);
+    CHECK((sdslam::logSO3(sdslam::expSO3(omega)) - omega).norm() < 1e-9);
+
+    Eigen::Matrix<double, 6, 1> se3;
+    se3 << 0.1, -0.2, 0.3, 0.05, 0.1, -0.15;
+    const sdslam::SE3 pose = sdslam::expSE3(se3);
+    CHECK((sdslam::logSE3(pose) - se3).norm() < 1e-8);
+
+    Eigen::Matrix<double, 7, 1> sim3;
+    sim3 << 0.1, -0.2, 0.3, 0.05, 0.1, -0.15, 0.02;
+    const sdslam::Sim3 similarity = sdslam::Sim3::exp(sim3);
+    CHECK((similarity.log() - sim3).norm() < 1e-8);
+
+    const Eigen::Vector3d sample(0.2, -0.1, 1.0);
+    const Eigen::Vector3d roundtrip =
+        similarity.inverse().transform(similarity.transform(sample));
+    CHECK((roundtrip - sample).norm() < 1e-9);
+
+    const sdslam::Sim3 identity = similarity * similarity.inverse();
+    CHECK(identity.log().norm() < 1e-8);
+
+    // 5. 相对 Sim(3) 能把 from 相机系点变换到 to 相机系。
+    const sdslam::Sim3 from_wc = sdslam::sim3FromSE3(pose, 1.0);
+    const sdslam::Sim3 to_wc = sdslam::Sim3::Identity();
+    const sdslam::Sim3 from_to = sdslam::relativeSim3(from_wc, to_wc);
+    const Eigen::Vector3d point_in_to = from_to.transform(sample);
+    const Eigen::Vector3d point_in_world = from_wc.transform(sample);
+    CHECK((point_in_to - point_in_world).norm() < 1e-9);
 
     std::cout << "test_core passed\n";
     return 0;

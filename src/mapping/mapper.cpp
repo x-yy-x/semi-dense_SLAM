@@ -23,6 +23,7 @@ KeyframePtr MockMapper::process(const Frame& frame,
         return nullptr;
     }
     auto keyframe = std::make_shared<Keyframe>();
+    keyframe->timestamp = frame.timestamp;
     keyframe->T_wc = pose;
     keyframe->pyramid.push_back(frame.gray.clone());
     keyframe->depth = makeConstantDepth(frame.gray.cols, frame.gray.rows,

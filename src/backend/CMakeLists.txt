@@ -1,5 +1,9 @@
 add_library(sdslam_backend STATIC
     backend.cpp
+    global_ba.cpp
+    orb_backend.cpp
+    orb_loop_detector.cpp
+    pose_graph.cpp
 )
 target_include_directories(sdslam_backend PUBLIC
     ${PROJECT_SOURCE_DIR}/include
