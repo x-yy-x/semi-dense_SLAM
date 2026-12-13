@@ -5,18 +5,10 @@
 
 #include <Eigen/SVD>
 
+#include "geometry_validation.h"
+
 namespace sdslam {
 namespace {
-
-// 有效内参必须对应输入图像；拒绝原始畸变模型，避免静默混用两种 K。
-bool validCamera(const CameraIntrinsics& camera) {
-    return camera.width > 0 && camera.height > 0 &&
-           std::isfinite(camera.fx) && camera.fx > 0.0 &&
-           std::isfinite(camera.fy) && camera.fy > 0.0 &&
-           std::isfinite(camera.cx) && std::isfinite(camera.cy) &&
-           camera.k1 == 0.0 && camera.k2 == 0.0 && camera.k3 == 0.0 &&
-           camera.p1 == 0.0 && camera.p2 == 0.0;
-}
 
 // 像素坐标按连续坐标检查；patch 的额外边界由后续匹配器负责。
 bool inside(const Eigen::Vector2d& pixel, const CameraIntrinsics& camera) {
@@ -55,20 +47,11 @@ TriangulationResult triangulate(
     const Sim3& reference_to_current,
     const TriangulationOptions& options) {
     const Sim3& transform = reference_to_current;
-    if (!validCamera(camera_reference) || !validCamera(camera_current) ||
+    if (!mapping_detail::validCamera(camera_reference) ||
+        !mapping_detail::validCamera(camera_current) ||
         !pixel_reference.allFinite() || !pixel_current.allFinite() ||
-        !transform.rotation.allFinite() || !transform.translation.allFinite() ||
-        !std::isfinite(transform.scale) || transform.scale <= 0.0 ||
-        !std::isfinite(options.min_baseline) || options.min_baseline <= 0.0 ||
-        !std::isfinite(options.min_depth) || options.min_depth <= 0.0 ||
-        !std::isfinite(options.min_parallax_radians) ||
-        options.min_parallax_radians <= 0.0 ||
-        options.min_parallax_radians >= 1.5707963267948966 ||
-        !std::isfinite(options.max_reprojection_error_pixels) ||
-        options.max_reprojection_error_pixels < 0.0 ||
-        (transform.rotation.transpose() * transform.rotation -
-         Eigen::Matrix3d::Identity()).norm() > 1e-8 ||
-        std::abs(transform.rotation.determinant() - 1.0) > 1e-8) {
+        !mapping_detail::validTransform(transform) ||
+        !mapping_detail::validGeometryOptions(options)) {
         return failure(TriangulationStatus::kInvalidInput);
     }
     if (!inside(pixel_reference, camera_reference) ||
