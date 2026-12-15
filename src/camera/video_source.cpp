@@ -82,15 +82,8 @@ bool VideoSource::openCapture(const SourceConfig& config, std::string* error) {
         }
         return false;
     }
-    if (config.max_width > 0) {
-        const double width = capture_.get(cv::CAP_PROP_FRAME_WIDTH);
-        if (width > 0) {
-            const double scale = static_cast<double>(config.max_width) / width;
-            capture_.set(cv::CAP_PROP_FRAME_WIDTH, config.max_width);
-            capture_.set(cv::CAP_PROP_FRAME_HEIGHT,
-                         capture_.get(cv::CAP_PROP_FRAME_HEIGHT) * scale);
-        }
-    }
+    // 保留传感器/文件原始朝向与视场，统一在读帧后软件缩放。
+    capture_.set(cv::CAP_PROP_ORIENTATION_AUTO, 0);
     return true;
 }
 
@@ -110,7 +103,7 @@ bool VideoSource::readTum(Frame* frame) {
     }
     const TumEntry& entry = tum_entries_[tum_index_++];
     const std::string image_path = config_.path + "/" + entry.filename;
-    cv::Mat image = cv::imread(image_path, cv::IMREAD_GRAYSCALE);
+    cv::Mat image = cv::imread(image_path, cv::IMREAD_GRAYSCALE | cv::IMREAD_IGNORE_ORIENTATION);
     if (image.empty()) {
         last_error_ = "无法读取图像: " + image_path;
         return false;

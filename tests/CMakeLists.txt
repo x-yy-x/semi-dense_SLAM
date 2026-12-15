@@ -6,3 +6,8 @@ target_link_libraries(test_core PRIVATE
     ${OpenCV_LIBS}
 )
 add_test(NAME core COMMAND test_core)
+
+add_executable(test_frontend test_frontend.cpp)
+target_link_libraries(test_frontend PRIVATE sdslam_frontend sdslam_camera)
+add_test(NAME frontend COMMAND test_frontend config/camera_phone_photo.yaml)
+set_tests_properties(frontend PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

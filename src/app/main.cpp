@@ -11,51 +11,13 @@
 #include <opencv2/imgproc.hpp>
 
 #include "sdslam/camera/video_source.h"
+#include "sdslam/camera/calibration.h"
 #include "sdslam/core/camera.h"
 #include "sdslam/core/map.h"
 #include "sdslam/frontend/tracker.h"
 #include "sdslam/mapping/mapper.h"
 
 namespace {
-
-// 读取 YAML 中的相机内参与畸变系数；文件缺失或字段不全时按图像尺寸给默认值。
-sdslam::CameraIntrinsics loadCameraIntrinsics(const std::string& path,
-                                              int width, int height) {
-    sdslam::CameraIntrinsics intrinsics;
-    intrinsics.width = width;
-    intrinsics.height = height;
-    intrinsics.fx = 0.8 * width;
-    intrinsics.fy = 0.8 * width;
-    intrinsics.cx = 0.5 * width;
-    intrinsics.cy = 0.5 * height;
-
-    cv::FileStorage storage(path, cv::FileStorage::READ);
-    if (!storage.isOpened()) {
-        std::cout << "未找到相机参数文件，使用默认内参: " << path << "\n";
-        return intrinsics;
-    }
-
-    cv::Mat K;
-    cv::Mat D;
-    storage["camera_matrix"] >> K;
-    storage["distortion_coefficients"] >> D;
-    if (!K.empty() && K.rows == 3 && K.cols == 3) {
-        intrinsics.fx = K.at<double>(0, 0);
-        intrinsics.fy = K.at<double>(1, 1);
-        intrinsics.cx = K.at<double>(0, 2);
-        intrinsics.cy = K.at<double>(1, 2);
-    }
-    if (!D.empty()) {
-        const double* distortion = D.ptr<double>(0);
-        const int count = static_cast<int>(D.total());
-        if (count > 0) intrinsics.k1 = distortion[0];
-        if (count > 1) intrinsics.k2 = distortion[1];
-        if (count > 2) intrinsics.p1 = distortion[2];
-        if (count > 3) intrinsics.p2 = distortion[3];
-        if (count > 4) intrinsics.k3 = distortion[4];
-    }
-    return intrinsics;
-}
 
 std::shared_ptr<sdslam::Keyframe> makeInitialKeyframe(const sdslam::Frame& frame) {
     auto keyframe = std::make_shared<sdslam::Keyframe>();
@@ -77,7 +39,7 @@ void writePose(std::ofstream& stream, double timestamp, const sdslam::SE3& pose)
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     cv::CommandLineParser parser(
         argc, argv,
         "{help h usage ? | | 显示帮助 }"
@@ -114,13 +76,14 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const sdslam::CameraIntrinsics intrinsics = loadCameraIntrinsics(
-        parser.get<std::string>("camera"), frame.gray.cols, frame.gray.rows);
+    const sdslam::CameraIntrinsics intrinsics = sdslam::loadCalibration(
+        parser.get<std::string>("camera"), frame.gray.size());
     sdslam::Camera camera(intrinsics);
-    frame.gray = camera.undistort(frame.gray);
 
     sdslam::Map map;
-    map.setReference(makeInitialKeyframe(frame));
+    sdslam::Frame initial = frame;
+    initial.gray = camera.undistort(frame.gray);
+    map.setReference(makeInitialKeyframe(initial));
     map.addKeyframe(map.reference());
 
     sdslam::MockTracker tracker;
@@ -143,6 +106,10 @@ int main(int argc, char** argv) {
     const auto start_time = std::chrono::steady_clock::now();
 
     do {
+        if (frame.gray.cols != intrinsics.width || frame.gray.rows != intrinsics.height) {
+            throw std::runtime_error("输入尺寸发生变化，请重新初始化相机");
+        }
+        frame.gray = camera.undistort(frame.gray);
         auto reference = map.reference();
         if (!reference) {
             break;
@@ -202,4 +169,9 @@ int main(int argc, char** argv) {
               << (elapsed > 0.0 ? frame_count / elapsed : 0.0) << " FPS\n"
               << "轨迹文件: " << output_dir << "/traj.txt\n";
     return 0;
+}
+
+catch (const std::exception& error) {
+    std::cerr << error.what() << "\n";
+    return 1;
 }
