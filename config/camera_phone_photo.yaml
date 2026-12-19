@@ -1,0 +1,16 @@
+%YAML:1.0
+---
+# Photo calibration: 4096x3072, encoded orientation, same lens and field of view only.
+# Photo calibration; RMS = 1.008742924 px.
+image_width: 4096
+image_height: 3072
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [2794.0587714893695, 0.0, 2065.116510410531, 0.0, 2793.188486008234, 1500.3568136566698, 0.0, 0.0, 1.0]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [0.026226435370145438, 0.1301663300061802, -0.00013024200299835114, 0.0007119720580835405, -0.28112113183215054]

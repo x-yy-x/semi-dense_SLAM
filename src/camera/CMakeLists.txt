@@ -1,4 +1,5 @@
 add_library(sdslam_camera STATIC
+    calibration.cpp
     video_source.cpp
 )
 target_include_directories(sdslam_camera PUBLIC
