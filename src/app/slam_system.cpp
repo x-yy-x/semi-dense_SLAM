@@ -33,7 +33,16 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
     ++frames_;
 
     if (!map_.reference()) {
-        auto keyframe = makeInitialKeyframe(frame);
+        // 首帧交给 Mapper 初始化；默认实现会生成常数深度关键帧，
+        // 真实建图模块可覆盖 initialize() 建立自己的深度先验。
+        KeyframePtr keyframe = mapper_->initialize(frame, SE3::Identity());
+        if (!keyframe) {
+            keyframe = makeInitialKeyframe(frame);
+        }
+        keyframe->T_wc = SE3::Identity();
+        if (keyframe->scale <= 0.0) {
+            keyframe->scale = 1.0;
+        }
         map_.addKeyframe(keyframe);
         map_.setReference(keyframe);
         backend_->addKeyframe(keyframe);

@@ -5,11 +5,16 @@
 namespace sdslam {
 
 // 建图接口。实现者只依赖 core 的类型与当前位姿，不感知前端内部。
+// initialize：首帧初始化，返回初始关键帧；默认实现生成常数深度关键帧。
 // process：关键帧判定 + 深度初始化/更新；满足条件时返回新的关键帧。
 // update：非关键帧，用当前帧更新参考关键帧的深度滤波。
 class Mapper {
 public:
     virtual ~Mapper() = default;
+
+    // 首帧调用一次；真实 Mapper 可覆盖以初始化候选点和深度先验。
+    virtual KeyframePtr initialize(const Frame& frame, const SE3& pose);
+
     virtual KeyframePtr process(const Frame& frame,
                                 const SE3& pose,
                                 const Keyframe& reference) = 0;

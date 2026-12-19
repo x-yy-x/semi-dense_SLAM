@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
@@ -16,6 +17,7 @@
 #include "sdslam/app/slam_system.h"
 #include "sdslam/backend/backend.h"
 #include "sdslam/backend/orb_backend.h"
+#include "sdslam/camera/calibration.h"
 #include "sdslam/core/camera.h"
 #include "sdslam/core/config.h"
 #include "sdslam/frontend/tracker.h"
@@ -122,10 +124,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const sdslam::CameraIntrinsics intrinsics =
-        sdslam::loadCameraIntrinsics(parser.get<std::string>("camera"),
-                                     first_frame.gray.cols,
-                                     first_frame.gray.rows);
+    const std::string camera_path = parser.get<std::string>("camera");
+    sdslam::CameraIntrinsics intrinsics;
+    try {
+        // 统一使用带尺寸/宽高比检查的标定读取，按实际帧尺寸缩放内参。
+        intrinsics = sdslam::loadCalibration(camera_path, first_frame.gray.size());
+    } catch (const std::exception& calibration_error) {
+        std::cerr << "读取标定失败，回退到宽松解析: " << calibration_error.what()
+                  << "\n";
+        intrinsics = sdslam::loadCameraIntrinsics(
+            camera_path, first_frame.gray.cols, first_frame.gray.rows);
+    }
     sdslam::Camera camera(intrinsics);
     first_frame.gray = camera.undistort(first_frame.gray);
 
