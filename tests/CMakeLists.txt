@@ -7,6 +7,11 @@ target_link_libraries(test_core PRIVATE
 )
 add_test(NAME core COMMAND test_core)
 
+add_executable(test_tracker test_tracker.cpp)
+target_link_libraries(test_tracker PRIVATE sdslam_frontend)
+add_test(NAME tracker COMMAND test_tracker)
+set_tests_properties(tracker PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+
 add_executable(test_frontend test_frontend.cpp)
 target_link_libraries(test_frontend PRIVATE sdslam_frontend sdslam_camera)
 add_test(NAME frontend COMMAND test_frontend config/camera_phone_photo.yaml)

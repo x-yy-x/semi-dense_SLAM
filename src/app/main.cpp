@@ -47,6 +47,7 @@ int main(int argc, char** argv) try {
         "{path p | | TUM 目录、视频文件或推流地址 }"
         "{usb | 0 | USB 摄像头索引 }"
         "{camera c | config/camera_phone.yaml | 相机参数文件 }"
+        "{frontend | config/frontend.yaml | 前端参数 }"
         "{output o | results | 输出目录 }"
         "{max_frames m | 0 | 最大帧数，0 表示不限 }"
         "{display d | 1 | 是否显示窗口 }"
@@ -86,7 +87,8 @@ int main(int argc, char** argv) try {
     map.setReference(makeInitialKeyframe(initial));
     map.addKeyframe(map.reference());
 
-    sdslam::MockTracker tracker;
+    sdslam::DirectTracker tracker(camera.rectifiedK(), parser.get<std::string>("frontend"));
+    std::cout << "当前使用固定深度，轨迹仅用于前端调试，不能解释为真实距离。\n";
     sdslam::MockMapper mapper(10);
 
     const std::string output_dir = parser.get<std::string>("output");
@@ -101,6 +103,7 @@ int main(int argc, char** argv) try {
     const int max_frames = parser.get<int>("max_frames");
 
     sdslam::SE3 last_pose = sdslam::SE3::Identity();
+    sdslam::SE3 velocity = sdslam::SE3::Identity();
     int frame_count = 0;
     int lost_count = 0;
     const auto start_time = std::chrono::steady_clock::now();
@@ -117,19 +120,23 @@ int main(int argc, char** argv) try {
 
         sdslam::SE3 pose = last_pose;
         sdslam::TrackStats stats;
-        if (tracker.track(frame, *reference, last_pose, &pose, &stats)) {
+        // 首帧定义世界坐标系。跟丢后保留最后可靠参考帧，清空速度预测。
+        const sdslam::SE3 prior = last_pose * velocity;
+        const bool tracked = frame_count == 0 ||
+            tracker.track(frame, *reference, prior, &pose, &stats);
+        if (tracked) {
+            velocity = last_pose.inverse() * pose;
             last_pose = pose;
+            mapper.update(frame, pose);
+            if (auto keyframe = mapper.process(frame, pose, *reference)) {
+                map.addKeyframe(keyframe);
+                map.setReference(keyframe);
+            }
+            writePose(trajectory, frame.timestamp, pose);
         } else {
+            velocity.setIdentity();
             ++lost_count;
         }
-
-        mapper.update(frame, pose);
-        if (auto keyframe = mapper.process(frame, pose, *reference)) {
-            map.addKeyframe(keyframe);
-            map.setReference(keyframe);
-        }
-
-        writePose(trajectory, frame.timestamp, pose);
         ++frame_count;
 
         if (display) {
@@ -143,7 +150,7 @@ int main(int argc, char** argv) try {
             std::ostringstream hud;
             hud << "frame " << frame_count << "  fps " << std::fixed
                 << std::setprecision(1) << fps << "  keyframes " << map.size()
-                << "  tracked " << stats.n_pixels;
+                << (tracked ? "  pixels " : "  LOST ") << stats.n_pixels;
             cv::putText(canvas, hud.str(), cv::Point(10, 28),
                         cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 1,
                         cv::LINE_AA);

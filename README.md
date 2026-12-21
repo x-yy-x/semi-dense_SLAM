@@ -23,7 +23,7 @@ cmake --build --preset release
 ./build/src/app/Release/slam_app.exe --source=tum --path=data/rgbd_dataset_freiburg1_xyz --camera=config/camera_tum_fr1.yaml --output=results
 ```
 
-当前仓库是可编译的骨架：跟踪、建图、回环先用 Mock 实现，用于打通数据流和接口；真实算法由三个模块分别填充。
+当前分支已接入直接法位姿跟踪。建图仍使用固定深度，回环尚未接入，输出轨迹仅用于前端调试。
 
 ## 目录
 
