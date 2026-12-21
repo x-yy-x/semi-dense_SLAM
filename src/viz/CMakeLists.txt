@@ -1,0 +1,6 @@
+add_library(sdslam_viz STATIC visualization.cpp)
+target_link_libraries(sdslam_viz PUBLIC sdslam_core ${OpenCV_LIBS})
+target_include_directories(sdslam_viz PUBLIC ${PROJECT_SOURCE_DIR}/include)
+add_executable(test_viz ${PROJECT_SOURCE_DIR}/tests/test_viz.cpp)
+target_link_libraries(test_viz PRIVATE sdslam_viz)
+add_test(NAME viz COMMAND test_viz)
