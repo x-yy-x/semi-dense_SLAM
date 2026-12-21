@@ -16,6 +16,9 @@ KeyframePtr Map::reference() const {
 
 int Map::addKeyframe(const KeyframePtr& keyframe) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!keyframe) {
+        return -1;
+    }
     if (keyframe->id < 0) {
         keyframe->id = static_cast<int>(keyframes_.size());
     }
@@ -26,6 +29,16 @@ int Map::addKeyframe(const KeyframePtr& keyframe) {
 std::vector<KeyframePtr> Map::keyframes() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return keyframes_;
+}
+
+KeyframePtr Map::keyframe(int id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& keyframe : keyframes_) {
+        if (keyframe->id == id) {
+            return keyframe;
+        }
+    }
+    return nullptr;
 }
 
 size_t Map::size() const {

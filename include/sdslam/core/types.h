@@ -36,11 +36,19 @@ struct DepthMap {
 // 描述子只为可选的回环检索预留，基本流程不依赖。
 struct Keyframe {
     int id = -1;
+    double timestamp = 0.0;
     SE3 T_wc = SE3::Identity();
+    // 单目 Sim(3) 尺度；世界坐标 = scale * R * p_c + t。
+    double scale = 1.0;
     std::vector<cv::Mat> pyramid;
     DepthMap depth;
     std::vector<cv::KeyPoint> orb_kps;
     cv::Mat orb_desc;
+
+    // 相机系点变换到世界系，供建图、回环与可视化统一使用。
+    Eigen::Vector3d transformToWorld(const Eigen::Vector3d& p_c) const {
+        return scale * (T_wc.linear() * p_c) + T_wc.translation();
+    }
 };
 
 using KeyframePtr = std::shared_ptr<Keyframe>;

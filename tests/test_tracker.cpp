@@ -40,6 +40,11 @@ int main() {
               << " residual " << stats.mean_residual << " translation " << relative*100
               << "% rotation " << degrees << " deg\n";
     CHECK(ok && relative<0.01 && degrees<0.5);
+    // 连续预测时，微小非正交误差不能随转置求逆不断累积。
+    sdslam::SE3 perturbed = pose;
+    perturbed.linear() *= 1.000001;
+    CHECK(tracker.track(frame,ref,perturbed,&pose,&stats));
+    CHECK((pose.linear().transpose()*pose.linear()-Eigen::Matrix3d::Identity()).norm()<1e-12);
     const auto saved = pose;
     ref.depth.valid.setTo(2);
     CHECK(!tracker.track(frame,ref,ref.T_wc,&pose,&stats));

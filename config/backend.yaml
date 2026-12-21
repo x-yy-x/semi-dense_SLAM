@@ -1,0 +1,16 @@
+%YAML:1.0
+---
+# 回环与全局 BA 参数。
+# enable_global_ba=1 时每次闭环位姿图优化后再跑一次 ORB 地标 BA；
+# 默认 Eigen 兜底，安装 Ceres 后可用 -DSDSLAM_WITH_CERES=ON 加速。
+orb_features: 500
+ratio: 0.75
+min_matches: 40
+min_inliers: 25
+min_gap: 20
+min_3d_pairs: 20
+ransac_threshold: 0.05
+huber_delta: 1.0
+max_iterations: 30
+enable_global_ba: 1
+max_ba_points_per_keyframe: 300

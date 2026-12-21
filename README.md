@@ -6,8 +6,8 @@
 
 - [技术方案](docs/技术方案.md)
 - [协作规范](docs/协作规范.md)
+- [交接说明](docs/交接说明.md)
 - [启动说明](启动说明.md)
-- [相机与前端预处理](docs/前端预处理.md)
 
 ## 快速开始
 
@@ -23,14 +23,14 @@ cmake --build --preset release
 ./build/src/app/Release/slam_app.exe --source=tum --path=data/rgbd_dataset_freiburg1_xyz --camera=config/camera_tum_fr1.yaml --output=results
 ```
 
-当前分支已接入直接法位姿跟踪。建图仍使用固定深度，回环尚未接入，输出轨迹仅用于前端调试。
+当前已接入直接法跟踪、回环与位姿图框架。建图仍使用固定深度，轨迹仅用于前端验证。详见[前端说明](docs/前端预处理.md)。
 
 ## 目录
 
 ```text
-include/sdslam/   公开头文件（core / camera / frontend / mapping）
+include/sdslam/   公开头文件（core / camera / frontend / mapping / backend / app）
 src/              各模块实现与 app
-tests/            单元测试
+tests/            单元测试（core / backend / app）
 scripts/          标定、评测、数据下载
 config/           相机与算法参数
 docs/             技术方案与协作规范

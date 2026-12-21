@@ -1,45 +1,112 @@
+#include <algorithm>
 #include <chrono>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
-#include <Eigen/Geometry>
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
 
-#include "sdslam/camera/video_source.h"
+#include "sdslam/app/frame_queue.h"
+#include "sdslam/app/slam_system.h"
+#include "sdslam/backend/backend.h"
+#include "sdslam/backend/orb_backend.h"
 #include "sdslam/camera/calibration.h"
 #include "sdslam/core/camera.h"
-#include "sdslam/core/map.h"
+#include "sdslam/core/config.h"
 #include "sdslam/frontend/tracker.h"
 #include "sdslam/mapping/mapper.h"
 
 namespace {
 
-std::shared_ptr<sdslam::Keyframe> makeInitialKeyframe(const sdslam::Frame& frame) {
-    auto keyframe = std::make_shared<sdslam::Keyframe>();
-    keyframe->T_wc = sdslam::SE3::Identity();
-    keyframe->pyramid.push_back(frame.gray.clone());
-    keyframe->depth = sdslam::makeConstantDepth(frame.gray.cols, frame.gray.rows,
-                                                1.0f, 0.1f);
-    return keyframe;
+// 仅供固定深度的 MockMapper 使用。短基线降低视差造成的误差，
+// 临时参考帧不写入地图。换成真实 Mapper 后直接使用 DirectTracker。
+class FixedDepthTracker final : public sdslam::Tracker {
+public:
+    FixedDepthTracker(const cv::Mat& K, const std::string& path) : direct_(K, path) {}
+
+    bool track(const sdslam::Frame& frame, const sdslam::Keyframe& reference,
+               const sdslam::SE3& prior, sdslam::SE3* pose, sdslam::TrackStats* stats) override {
+        // 新关键帧可能经过后端修正，优先采用其位姿和尺度。
+        const bool use_last = !last_.pyramid.empty() && reference.id == reference_id_;
+        const auto& target = use_last ? last_ : reference;
+        if (!direct_.track(frame, target, prior, pose, stats)) return false;
+        reference_id_ = reference.id;
+        last_.pyramid = {frame.gray};
+        last_.T_wc = *pose;
+        last_.depth = reference.depth;
+        last_.scale = reference.scale;
+        return true;
+    }
+
+private:
+    sdslam::DirectTracker direct_;
+    sdslam::Keyframe last_;
+    int reference_id_ = -1;
+};
+
+const char* stateName(sdslam::TrackingState state) {
+    switch (state) {
+        case sdslam::TrackingState::kInitializing:
+            return "INIT";
+        case sdslam::TrackingState::kTracking:
+            return "TRACK";
+        case sdslam::TrackingState::kLost:
+            return "LOST";
+    }
+    return "?";
 }
 
-void writePose(std::ofstream& stream, double timestamp, const sdslam::SE3& pose) {
-    const Eigen::Quaterniond quaternion(pose.rotation());
-    stream << std::fixed << std::setprecision(6) << timestamp << ' '
-           << pose.translation().x() << ' ' << pose.translation().y() << ' '
-           << pose.translation().z() << ' ' << quaternion.x() << ' '
-           << quaternion.y() << ' ' << quaternion.z() << ' ' << quaternion.w()
-           << '\n';
+// 俯视图：世界系 x 向右、z 向上，画轨迹与当前位姿。
+cv::Mat drawTrajectory(const std::vector<std::pair<double, sdslam::SE3>>& poses,
+                       int size = 480) {
+    cv::Mat canvas(size, size, CV_8UC3, cv::Scalar(30, 30, 30));
+    if (poses.empty()) {
+        return canvas;
+    }
+    double min_x = poses.front().second.translation().x();
+    double max_x = min_x;
+    double min_z = poses.front().second.translation().z();
+    double max_z = min_z;
+    for (const auto& item : poses) {
+        min_x = std::min(min_x, item.second.translation().x());
+        max_x = std::max(max_x, item.second.translation().x());
+        min_z = std::min(min_z, item.second.translation().z());
+        max_z = std::max(max_z, item.second.translation().z());
+    }
+    const double span = std::max({max_x - min_x, max_z - min_z, 1e-3});
+    const int margin = 24;
+    const double scale = (size - 2 * margin) / span;
+    auto project = [&](const Eigen::Vector3d& position) {
+        const int x = margin + static_cast<int>((position.x() - min_x) * scale);
+        const int y = size - margin -
+                      static_cast<int>((position.z() - min_z) * scale);
+        return cv::Point(x, y);
+    };
+
+    for (size_t i = 1; i < poses.size(); ++i) {
+        cv::line(canvas, project(poses[i - 1].second.translation()),
+                 project(poses[i].second.translation()),
+                 cv::Scalar(0, 200, 255), 2, cv::LINE_AA);
+    }
+    cv::circle(canvas, project(poses.back().second.translation()), 5,
+               cv::Scalar(0, 255, 0), -1, cv::LINE_AA);
+    cv::putText(canvas, "trajectory", cv::Point(12, 22),
+                cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(200, 200, 200), 1,
+                cv::LINE_AA);
+    return canvas;
 }
 
 }  // namespace
 
-int main(int argc, char** argv) try {
+int main(int argc, char** argv) {
     cv::CommandLineParser parser(
         argc, argv,
         "{help h usage ? | | 显示帮助 }"
@@ -47,22 +114,30 @@ int main(int argc, char** argv) try {
         "{path p | | TUM 目录、视频文件或推流地址 }"
         "{usb | 0 | USB 摄像头索引 }"
         "{camera c | config/camera_phone.yaml | 相机参数文件 }"
-        "{frontend | config/frontend.yaml | 前端参数 }"
+        "{frontend | config/frontend.yaml | 前端参数文件 }"
+        "{app_config | config/app.yaml | 运行参数文件 }"
+        "{backend_config | config/backend.yaml | 回环参数文件 }"
         "{output o | results | 输出目录 }"
         "{max_frames m | 0 | 最大帧数，0 表示不限 }"
         "{display d | 1 | 是否显示窗口 }"
-        "{width w | 640 | 处理宽度，0 表示保持原尺寸 }");
+        "{width w | 640 | 处理宽度，0 表示保持原尺寸 }"
+        "{loop l | 0 | 是否启用 ORB 回环后端 }");
 
     if (parser.has("help")) {
         parser.printMessage();
         return 0;
     }
 
+    sdslam::AppParams app_params =
+        sdslam::loadAppParams(parser.get<std::string>("app_config"));
     sdslam::SourceConfig source;
     source.type = parser.get<std::string>("source");
     source.path = parser.get<std::string>("path");
     source.usb_index = parser.get<int>("usb");
     source.max_width = parser.get<int>("width");
+    if (source.path.empty()) {
+        source.path = app_params.path;
+    }
 
     sdslam::VideoSource video;
     std::string error;
@@ -71,114 +146,130 @@ int main(int argc, char** argv) try {
         return 1;
     }
 
-    sdslam::Frame frame;
-    if (!video.read(&frame)) {
+    sdslam::Frame first_frame;
+    if (!video.read(&first_frame)) {
         std::cerr << "读取首帧失败\n";
         return 1;
     }
 
-    const sdslam::CameraIntrinsics intrinsics = sdslam::loadCalibration(
-        parser.get<std::string>("camera"), frame.gray.size());
+    const std::string camera_path = parser.get<std::string>("camera");
+    sdslam::CameraIntrinsics intrinsics;
+    try {
+        // 统一使用带尺寸/宽高比检查的标定读取，按实际帧尺寸缩放内参。
+        intrinsics = sdslam::loadCalibration(camera_path, first_frame.gray.size());
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
+    }
     sdslam::Camera camera(intrinsics);
+    first_frame.gray = camera.undistort(first_frame.gray);
 
-    sdslam::Map map;
-    sdslam::Frame initial = frame;
-    initial.gray = camera.undistort(frame.gray);
-    map.setReference(makeInitialKeyframe(initial));
-    map.addKeyframe(map.reference());
+    std::unique_ptr<sdslam::Tracker> tracker =
+        std::make_unique<FixedDepthTracker>(camera.rectifiedK(),
+            parser.get<std::string>("frontend"));
+    std::cout << "固定深度仅供跟踪调试，轨迹没有真实距离尺度。\n";
+    std::unique_ptr<sdslam::Mapper> mapper =
+        std::make_unique<sdslam::MockMapper>(10);
 
-    sdslam::DirectTracker tracker(camera.rectifiedK(), parser.get<std::string>("frontend"));
-    std::cout << "当前使用固定深度，轨迹仅用于前端调试，不能解释为真实距离。\n";
-    sdslam::MockMapper mapper(10);
+    const bool loop_enabled = parser.get<int>("loop") != 0;
+    std::unique_ptr<sdslam::Backend> backend;
+    if (loop_enabled) {
+        const sdslam::BackendParams backend_params =
+            sdslam::loadBackendParams(
+                parser.get<std::string>("backend_config"));
+        backend = std::make_unique<sdslam::OrbBackend>(intrinsics,
+                                                       backend_params);
+    } else {
+        backend = std::make_unique<sdslam::MockBackend>();
+    }
+
+    sdslam::SlamSystem system(std::move(tracker), std::move(mapper),
+                              std::move(backend));
+
+    sdslam::SE3 pose;
+    sdslam::TrackStats track_stats;
+    system.processFrame(first_frame, &pose, &track_stats);
+
+    // 离线数据集不丢帧；实时摄像头只保留最新帧。
+    const size_t queue_capacity =
+        (source.type == "tum" || source.type == "video") ? 0 : 1;
+    auto queue = std::make_shared<sdslam::FrameQueue>(queue_capacity);
+    sdslam::CaptureWorker capture(std::move(video), queue);
+    capture.start();
 
     const std::string output_dir = parser.get<std::string>("output");
     std::filesystem::create_directories(output_dir);
-    std::ofstream trajectory(output_dir + "/traj.txt");
-    if (!trajectory) {
-        std::cerr << "无法写入轨迹文件\n";
-        return 1;
-    }
-
     const bool display = parser.get<int>("display") != 0;
     const int max_frames = parser.get<int>("max_frames");
 
-    sdslam::SE3 last_pose = sdslam::SE3::Identity();
-    sdslam::SE3 velocity = sdslam::SE3::Identity();
-    int frame_count = 0;
-    int lost_count = 0;
+    std::ofstream diagnostics(output_dir + "/tracking.csv");
+    diagnostics << "timestamp,state,pixels,mean_abs_error,inlier_ratio\n"
+                << std::setprecision(15) << first_frame.timestamp << ",INIT,0,0,0\n";
+    int processed = 1;
     const auto start_time = std::chrono::steady_clock::now();
-
-    do {
-        if (frame.gray.cols != intrinsics.width || frame.gray.rows != intrinsics.height) {
-            throw std::runtime_error("输入尺寸发生变化，请重新初始化相机");
-        }
-        frame.gray = camera.undistort(frame.gray);
-        auto reference = map.reference();
-        if (!reference) {
+    sdslam::Frame frame;
+    bool quit = false;
+    while (!quit && (max_frames <= 0 || processed < max_frames)) {
+        if (!queue->pop(&frame)) {
             break;
         }
-
-        sdslam::SE3 pose = last_pose;
-        sdslam::TrackStats stats;
-        // 首帧定义世界坐标系。跟丢后保留最后可靠参考帧，清空速度预测。
-        const sdslam::SE3 prior = last_pose * velocity;
-        const bool tracked = frame_count == 0 ||
-            tracker.track(frame, *reference, prior, &pose, &stats);
-        if (tracked) {
-            velocity = last_pose.inverse() * pose;
-            last_pose = pose;
-            mapper.update(frame, pose);
-            if (auto keyframe = mapper.process(frame, pose, *reference)) {
-                map.addKeyframe(keyframe);
-                map.setReference(keyframe);
-            }
-            writePose(trajectory, frame.timestamp, pose);
-        } else {
-            velocity.setIdentity();
-            ++lost_count;
-        }
-        ++frame_count;
+        frame.gray = camera.undistort(frame.gray);
+        const bool ok = system.processFrame(frame, &pose, &track_stats);
+        diagnostics << frame.timestamp << (ok ? ",TRACK," : ",LOST,")
+                    << track_stats.n_pixels << ',' << track_stats.mean_residual << ','
+                    << track_stats.inlier_ratio << '\n';
+        ++processed;
 
         if (display) {
-            cv::Mat canvas;
-            cv::cvtColor(frame.gray, canvas, cv::COLOR_GRAY2BGR);
+            const sdslam::SlamStats stats = system.stats();
             const double elapsed =
                 std::chrono::duration<double>(
                     std::chrono::steady_clock::now() - start_time)
                     .count();
-            const double fps = elapsed > 0.0 ? frame_count / elapsed : 0.0;
+            const double fps = elapsed > 0.0 ? processed / elapsed : 0.0;
+
+            cv::Mat canvas;
+            cv::cvtColor(frame.gray, canvas, cv::COLOR_GRAY2BGR);
             std::ostringstream hud;
-            hud << "frame " << frame_count << "  fps " << std::fixed
-                << std::setprecision(1) << fps << "  keyframes " << map.size()
-                << (tracked ? "  pixels " : "  LOST ") << stats.n_pixels;
+            hud << "frame " << stats.frames << "  fps " << std::fixed
+                << std::setprecision(1) << fps << "  kf " << stats.keyframes
+                << "  loops " << stats.loops << "  ba " << stats.ba_runs
+                << "  tracked " << track_stats.n_pixels << "  "
+                << stateName(stats.state);
             cv::putText(canvas, hud.str(), cv::Point(10, 28),
                         cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 255, 0), 1,
                         cv::LINE_AA);
+
             cv::imshow("semi-dense SLAM", canvas);
-            if (cv::waitKey(1) == 27) {
-                break;
+            cv::imshow("trajectory", drawTrajectory(system.trajectory()));
+            const int key = cv::waitKey(1);
+            if (key == 27 || key == 'q') {
+                quit = true;
             }
         }
+    }
 
-        if (max_frames > 0 && frame_count >= max_frames) {
-            break;
-        }
-    } while (video.read(&frame));
+    capture.stop();
+    system.saveTrajectory(output_dir + "/traj.txt");
 
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                       start_time)
             .count();
-    std::cout << "处理帧数: " << frame_count << "\n"
-              << "关键帧数: " << map.size() << "\n"
-              << "跟踪失败: " << lost_count << "\n"
-              << "平均帧率: "
-              << (elapsed > 0.0 ? frame_count / elapsed : 0.0) << " FPS\n"
+    const sdslam::SlamStats stats = system.stats();
+    std::cout << "处理帧数: " << stats.frames << "\n"
+              << "关键帧数: " << stats.keyframes << "\n"
+              << "回环次数: " << stats.loops << "\n"
+              << "全局 BA 次数: " << stats.ba_runs << "\n"
+              << "跟踪失败: " << stats.lost << "\n";
+    if (stats.ba_runs > 0) {
+        std::cout << "最近一次 BA: 点 " << stats.last_ba.points << "，观测 "
+                  << stats.last_ba.observations << "，代价 "
+                  << stats.last_ba.initial_cost << " -> "
+                  << stats.last_ba.final_cost << "\n";
+    }
+    std::cout << "平均帧率: "
+              << (elapsed > 0.0 ? stats.frames / elapsed : 0.0) << " FPS\n"
               << "轨迹文件: " << output_dir << "/traj.txt\n";
     return 0;
-}
-
-catch (const std::exception& error) {
-    std::cerr << error.what() << "\n";
-    return 1;
 }

@@ -1,5 +1,6 @@
 #include "sdslam/frontend/tracker.h"
 
+#include "sdslam/core/geometry.h"
 #include <Eigen/Cholesky>
 #include <opencv2/imgproc.hpp>
 #include <cmath>
@@ -65,9 +66,7 @@ System evaluate(const Alignment& state, const std::vector<Sample>& points,
 // 在相机坐标系更新刚体变换，平移增量与旋转增量均在当前线性化点定义。
 Alignment step(const Alignment& state, const Vec8& d) {
     Alignment next = state;
-    const Eigen::Vector3d w = d.segment<3>(3);
-    if (w.norm() > 0) next.cr.prerotate(Eigen::AngleAxisd(w.norm(),w.normalized()));
-    next.cr.pretranslate(d.head<3>());
+    next.cr = expSE3(d.head<6>()) * state.cr;
     next.gain += d[6];
     next.bias += d[7];
     return next;
@@ -116,7 +115,7 @@ bool DirectTracker::track(const Frame& frame, const Keyframe& ref, const SE3& pr
             if (depth.valid.at<uchar>(full) != 1 || !std::isfinite(rho) || rho <= 0) continue;
             const double x = (p.x-K.at<double>(0,2))/K.at<double>(0,0);
             const double y = (p.y-K.at<double>(1,2))/K.at<double>(1,1);
-            points.push_back({Eigen::Vector3d(x,y,1)/rho, sample(reference.pyramid[l],p.x,p.y)});
+            points.push_back({Eigen::Vector3d(x,y,1)*(ref.scale/rho), sample(reference.pyramid[l],p.x,p.y)});
         }
         const int required = std::max(min_points_, int(std::ceil(min_visible_*points.size())));
         System sys = evaluate(state, points, current[l], K, huber_);
@@ -153,6 +152,8 @@ bool DirectTracker::track(const Frame& frame, const Keyframe& ref, const SE3& pr
         }
     }
     *pose = ref.T_wc*state.cr.inverse();
+    // 连续预测与转置求逆会放大正交性误差，每次输出时恢复单位旋转。
+    pose->linear() = Eigen::Quaterniond(pose->linear()).normalized().toRotationMatrix();
     return true;
 }
 }  // namespace sdslam

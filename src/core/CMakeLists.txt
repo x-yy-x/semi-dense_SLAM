@@ -1,5 +1,6 @@
 add_library(sdslam_core STATIC
     camera.cpp
+    config.cpp
     map.cpp
 )
 target_include_directories(sdslam_core PUBLIC

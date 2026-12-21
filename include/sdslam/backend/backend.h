@@ -2,16 +2,10 @@
 
 #include <optional>
 
+#include "sdslam/core/geometry.h"
 #include "sdslam/core/types.h"
 
 namespace sdslam {
-
-// 单目尺度不可观，回环与尺度校正统一用相似变换 Sim(3)。
-struct Sim3 {
-    Eigen::Quaterniond rotation = Eigen::Quaterniond::Identity();
-    Eigen::Vector3d translation = Eigen::Vector3d::Zero();
-    double scale = 1.0;
-};
 
 // 一条闭环约束：from 关键帧观测到 to 关键帧，相对位姿为 T_from_to。
 struct LoopEdge {
@@ -31,7 +25,7 @@ struct BAStats {
 };
 
 // 后端接口：地点识别 + Sim(3) 位姿图 + 全局 BA。实现者只依赖 core 的类型，
-// 不读图像以外的模块内部数据；位姿优化完成后由 app 写回 Map。
+// 关键帧通过 shared_ptr 与 Map 共享，优化结果直接写回 Keyframe。
 class Backend {
 public:
     virtual ~Backend() = default;
@@ -41,7 +35,7 @@ public:
     // 返回闭环约束；没有可靠闭环时返回 nullopt。
     virtual std::optional<LoopEdge> detectLoop(const Keyframe& keyframe) = 0;
 
-    // 优化 Sim(3) 位姿图，结果由调用方写回 Map。
+    // 优化 Sim(3) 位姿图，并更新关键帧位姿与尺度。
     virtual void optimize() = 0;
 
     // 回环收敛后离线运行：优化关键帧位姿与 ORB 地标。
