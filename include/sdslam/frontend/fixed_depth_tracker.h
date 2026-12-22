@@ -60,21 +60,32 @@ public:
             flow_ = true;
         }
         if (feedback_) {
-            SE3 aligned;
-            TrackStats map_stats;
-            // 地图在本次跟踪成功后才更新，禁止使用当前帧自身产生的深度。
-            if (direct_.trackMapped(frame,reference,*pose,&aligned,&map_stats)) {
-                const SE3 delta = pose->inverse()*aligned;
-                const double translation = delta.translation().norm();
-                const double angle = Eigen::AngleAxisd(delta.rotation()).angle();
-                // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值；
-                // 手机抖动时放宽接受门限，让地图深度能及时纠偏。
-                if (translation < 0.05 && angle < 0.05) {
-                    correction_ = translation;
-                    mapped_ = true;
-                    flow_ = false;
-                    *pose = aligned;
-                    if (stats) *stats = map_stats;
+            // 只有收敛深度足够多时才用地图深度纠偏；少量点无法约束 6DoF，
+            // 原地环视时会在每帧给出虚假平移并累积成很远的轨迹漂移。
+            int converged_depth = 0;
+            if (!reference.depth.valid.empty() &&
+                reference.depth.valid.type() == CV_8U) {
+                converged_depth =
+                    cv::countNonZero(reference.depth.valid == 1);
+            }
+            if (converged_depth >= 100) {
+                SE3 aligned;
+                TrackStats map_stats;
+                // 地图在本次跟踪成功后才更新，禁止使用当前帧自身产生的深度。
+                if (direct_.trackMapped(frame, reference, *pose, &aligned,
+                                       &map_stats)) {
+                    const SE3 delta = pose->inverse() * aligned;
+                    const double translation = delta.translation().norm();
+                    const double angle =
+                        Eigen::AngleAxisd(delta.rotation()).angle();
+                    // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值。
+                    if (translation < 0.05 && angle < 0.05) {
+                        correction_ = translation;
+                        mapped_ = true;
+                        flow_ = false;
+                        *pose = aligned;
+                        if (stats) *stats = map_stats;
+                    }
                 }
             }
         }
