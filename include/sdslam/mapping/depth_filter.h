@@ -55,6 +55,10 @@ public:
     // 初始化/显式重置，成功后 valid=2；非法先验返回 false 且不改变原状态。
     bool initialize(double rho, double sigma);
 
+    // 更换参考相机后的坐标传播，不是新观测：保留 Beta、计数与去重序号。
+    // 不允许把未收敛先验提升为收敛；范围外或非法输入不改变原状态。
+    bool reanchor(double rho, double sigma);
+
     // 仅融合成功且位于 rho 区间内的观测。id 是同一参考种子的单调帧序号；
     // 重复/乱序 id、非法观测不会改变任何状态。几何失败/不可见时无需调用。
     // 独立 id 不保证统计独立性，调用方还需避免重复图像及强相关观测。

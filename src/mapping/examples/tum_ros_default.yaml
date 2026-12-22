@@ -1,0 +1,17 @@
+%YAML:1.0
+---
+# TUM 官方对已配准 RGB-D 数据建议的 ROS 默认参数；仅用于独立对照评测。
+# https://cvg.cit.tum.de/data/datasets/rgbd-dataset/file_formats
+# 不覆盖项目 config/camera_tum_fr1.yaml，不代表真实相机的重新标定结果。
+image_width: 640
+image_height: 480
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [525.0, 0.0, 319.5, 0.0, 525.0, 239.5, 0.0, 0.0, 1.0]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [0.0, 0.0, 0.0, 0.0, 0.0]

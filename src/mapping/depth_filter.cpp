@@ -53,6 +53,15 @@ bool DepthFilter::initialize(double rho, double sigma) {
     return true;
 }
 
+bool DepthFilter::reanchor(double rho, double sigma) {
+    if (!initialized_ || valid_ == 0 || !std::isfinite(rho) ||
+        rho < options_.rho_min || rho > options_.rho_max || !validSigma(sigma)) return false;
+    mean_ = rho;
+    variance_ = std::pow(std::max(sigma, options_.min_sigma), 2);
+    if (std::sqrt(variance_) > options_.convergence_sigma) valid_ = 2;
+    return true;
+}
+
 DepthFilterUpdateResult DepthFilter::update(const DepthObservation& observation,
                                            std::uint64_t observation_id) {
     if (!initialized_) return {DepthFilterUpdateStatus::kNotInitialized, 0.0};
