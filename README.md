@@ -37,6 +37,17 @@ cmake --build --preset release
   --camera=config/camera_tum_fr1.yaml --output=results/tum_run
 ```
 
+没有数据集时，可先生成合成闭环序列再运行：
+
+```powershell
+python scripts/gen_synthetic_demo.py --out data/synthetic_demo --frames 80
+./build/src/app/Release/slam_app.exe --online=1 --loop=1 `
+  --backend_config=config/backend_demo.yaml `
+  --source=tum --path=data/synthetic_demo `
+  --camera=config/camera_phone.yaml --display=0 `
+  --output=results/synth_demo_loop
+```
+
 详见[前端说明](docs/前端预处理.md)和[启动说明](启动说明.md)。
 
 ## 目录
