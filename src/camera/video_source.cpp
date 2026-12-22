@@ -269,9 +269,10 @@ bool VideoSource::openCapture(const SourceConfig& config, std::string* error) {
         }
     }
     if (config.type == "usb") {
-        capture_.open(config.usb_index, cv::CAP_DSHOW);
+        // 优先使用系统默认后端（Windows 上通常是 MSMF），虚拟摄像头可能不支持 DSHOW。
+        capture_.open(config.usb_index);
         if (!capture_.isOpened()) {
-            capture_.open(config.usb_index);
+            capture_.open(config.usb_index, cv::CAP_DSHOW);
         }
     } else {
         capture_.open(config.path);
