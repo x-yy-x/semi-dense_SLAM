@@ -51,7 +51,13 @@ def panels(folder, fps, rows, maps):
     result = {}
     for part in sorted(folder.glob('*/map')):
         start = int(part.parent.name)
-        end = next((i for i in range(start,len(rows)) if rows[i]['state']=='LOST'),len(rows))
+        online = 'segment' in rows[0]
+        if online:
+            end = next((i for i in range(start,len(rows)) if int(rows[i]['segment'])!=start),len(rows))
+            if 'element vertex 0' in (part/'map.ply').read_text().splitlines()[:11]:
+                continue
+        else:
+            end = next((i for i in range(start,len(rows)) if rows[i]['state']=='LOST'),len(rows))
         pts = np.loadtxt(part/'map.ply',skiprows=11,ndmin=2)
         assert np.isfinite(pts).all()
         # Oblique projection of this segment's final cloud, clipping distant outliers.
@@ -67,14 +73,17 @@ def panels(folder, fps, rows, maps):
             t = f.getNode('timestamp').real()
             valid = f.getNode('valid').mat()==1
             rho = f.getNode('rho').mat()
+            if online:
+                im = f.getNode('gray').mat()
             f.release()
             y,x = np.where(valid & (rho>0))
             if not len(x):
                 continue
             z = 1/rho[y,x]
             colors = cv.applyColorMap(np.clip((z-.3)*255/2.7,0,255).astype('uint8'),cv.COLORMAP_TURBO)
-            im = cv.imread(str(part.parent/f'{round(t*fps)}.png'),0)
-            im = cv.remap(im,*maps,cv.INTER_LINEAR)
+            if not online:
+                im = cv.imread(str(part.parent/f'{round(t*fps)}.png'),0)
+                im = cv.remap(im,*maps,cv.INTER_LINEAR)
             im = cv.cvtColor(cv.resize(im,(264,198))//2,cv.COLOR_GRAY2RGB)
             for a,b,c in zip(x,y,colors.reshape(-1,3)[:,::-1]):
                 cv.circle(im,(round(a*264/640),round(b*198/480)),2,tuple(map(int,c)),-1,cv.LINE_AA)
@@ -90,6 +99,10 @@ if __name__ == '__main__':
     import shutil
     import sys
     from phone_demo import render, APP
+    online = '--online' in sys.argv
+    if online:
+        root = root.parent/'online'
+        camera = root/'crop.yaml'
     root.mkdir(parents=True,exist_ok=True)
     cap = cv.VideoCapture(str(video))
     fps = cap.get(5)
@@ -112,10 +125,10 @@ if __name__ == '__main__':
             f.write(k,v)
         f.release()
         subprocess.run([str(APP),'--source=video',f'--path={video}',f'--camera={camera}',
-                        f'--output={root}','--display=0'],check=True)
+                        f'--output={root}','--display=0',f'--online={int(online)}'],check=True)
     with (root/'tracking.csv').open() as log:
         rows = list(csv.DictReader(log))
     poses = np.loadtxt(root/'traj.txt')
-    if '--render-only' not in sys.argv:
+    if not online and '--render-only' not in sys.argv:
         build_maps(folder,rows,poses)
     render(root,cap,rows,poses,maps,size,fps,shutil.which('ffmpeg'),True,panels(folder,fps,rows,maps))

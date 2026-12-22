@@ -1,6 +1,7 @@
 #include <iostream>
 #include <opencv2/imgproc.hpp>
 #include "sdslam/frontend/tracker.h"
+#include "sdslam/frontend/fixed_depth_tracker.h"
 
 #define CHECK(c) do { if (!(c)) { std::cerr << "FAIL " #c << '\n'; return 1; } } while(false)
 
@@ -48,6 +49,31 @@ int main() {
     const auto saved = pose;
     ref.depth.valid.setTo(2);
     CHECK(!tracker.track(frame,ref,ref.T_wc,&pose,&stats));
+    // 未收敛的先验不能参与跟踪；稀疏的真实深度应修正单位平面估计。
+    CHECK(!tracker.trackMapped(frame,ref,saved,&pose,&stats));
+    for (int y=15;y<470;y+=20) for (int x=15;x<630;x+=20)
+        ref.depth.valid.at<uchar>(y,x)=1;
+    CHECK(tracker.trackMapped(frame,ref,saved,&pose,&stats));
+    CHECK(stats.n_pixels>=40 && stats.n_pixels<=31*23);
+    CHECK((pose.translation()-saved.translation()).norm()<0.002);
+    // 同一对图像，只有第二次允许读取稀疏收敛点。校正应该改善位移。
+    sdslam::FixedDepthTracker cold(K,"config/frontend.yaml",true);
+    sdslam::FixedDepthTracker feedback(K,"config/frontend.yaml",true);
+    sdslam::SE3 initial, corrected;
+    ref.depth.rho.setTo(0.5);
+    cv::Mat sparse = ref.depth.valid.clone();
+    ref.depth.valid.setTo(2);
+    // 用短基线，确保地图修正在帧间一致性门限内。
+    cv::Mat shift = cv::Mat::eye(3,3,CV_64F);
+    shift.at<double>(0,2) = 4;
+    cv::warpPerspective(texture,frame.gray,shift,texture.size(),cv::INTER_LINEAR,cv::BORDER_REFLECT);
+    CHECK(cold.track(frame,ref,ref.T_wc,&initial,&stats) && !cold.usedMap());
+    ref.depth.valid = sparse;
+    CHECK(feedback.track(frame,ref,ref.T_wc,&corrected,&stats) && feedback.usedMap());
+    const auto truth = ref.T_wc * Eigen::Vector3d(-8.0/450,0,0);
+    CHECK(feedback.correction()>0.005);
+    CHECK((corrected.translation()-truth).norm() < (initial.translation()-truth).norm());
+    pose=saved;
     ref.depth.valid.setTo(1);
     frame.gray.setTo(128);
     CHECK(!tracker.track(frame,ref,ref.T_wc,&pose,&stats));

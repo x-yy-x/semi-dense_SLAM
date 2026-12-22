@@ -122,6 +122,7 @@ def markers(gray,scale):
 
 
 def render(root,cap,rows,poses,maps,size,fps,encoder,estimate,panels=None):
+    online='segment' in rows[0]
     n=len(rows)
     width=round(648*size[0]/size[1])
     bg='#0b1522'; panel='#132235'; fg='#eef5ff'; dim='#a5b9d0'; mint='#47edc6'; red='#ff8769'
@@ -133,8 +134,8 @@ def render(root,cap,rows,poses,maps,size,fps,encoder,estimate,panels=None):
     base=Image.new('RGB',(1600,900),bg)
     draw=ImageDraw.Draw(base)
     draw.rounded_rectangle((30,29,37,64),3,fill=mint)
-    label(55,45,'单目视觉里程计' if panels is None else '半稠密离线建图',32,fg,True)
-    label(325,47,'实拍   /   直接法与光流辅助跟踪',22,dim)
+    label(55,45,'单目视觉里程计' if panels is None else ('半稠密逐帧建图' if online else '半稠密离线建图'),32,fg,True)
+    label(325,47,'实拍   /   收敛深度反馈与帧间跟踪' if online else '实拍   /   直接法与光流辅助跟踪',22,dim)
     label(1182,47,f'处理尺寸 640 × {size[1]}   /   {fps:.2f} FPS 输入',19,dim,False,'rm')
     draw.rounded_rectangle((1205,88,1570,735),18,fill=panel)
     label(1230,126,'相机轨迹',25,fg,True)
@@ -147,11 +148,11 @@ def render(root,cap,rows,poses,maps,size,fps,encoder,estimate,panels=None):
     label(1528,455,'+X →',15,dim,False,'rm')
     label(1230,503,'白圈为起点，实心点为最后有效位置',17,dim)
     draw.line((1230,534,1546,534),fill='#35495e')
-    label(1230,568,'候选点数',19,dim)
+    label(1230,568,'可用深度点' if online else '候选点数',19,dim)
     label(1230,631,'内点比例',19,dim)
     label(1230,694,'平均灰度残差',19,dim)
     label(30,775,'画面中的青色点为梯度选点示意',20,mint)
-    label(1570,775,('估算内参' if estimate else '参考内参')+' · 固定深度 · 轨迹无真实距离尺度',20,dim,False,'rm')
+    label(1570,775,('估算内参' if estimate else '参考内参')+(' · 单目相对尺度' if online else ' · 固定深度 · 轨迹无真实距离尺度'),20,dim,False,'rm')
     label(30,837,'跟踪进度',20,fg,True)
     draw.rounded_rectangle((158,831,1300,843),6,fill='#304157')
     xz=poses[:,[1,3]]*np.array([1,-1])
@@ -166,8 +167,8 @@ def render(root,cap,rows,poses,maps,size,fps,encoder,estimate,panels=None):
     grid=base.crop((1236,173,1537,474))
     if panels is not None:
         draw.rounded_rectangle((908,88,1190,735),16,fill=panel)
-        label(922,122,'关键帧相对深度',21,fg,True)
-        label(922,397,'分段点云 · 离线',21,fg,True)
+        label(922,122,'关键帧最终深度' if online else '关键帧相对深度',21,fg,True)
+        label(922,397,'分段点云 · 最终' if online else '分段点云 · 离线',21,fg,True)
         label(595,775,'转向前后分别建图 · 轨迹独立缩放',18,dim)
     trail=ImageDraw.Draw(base)
     tmp=root/'rendering.mp4'
@@ -195,7 +196,7 @@ def render(root,cap,rows,poses,maps,size,fps,encoder,estimate,panels=None):
             page=base.copy()
             page.paste(Image.fromarray(cv.cvtColor(color,cv.COLOR_BGR2RGB)),(30 if panels is not None else 30+(1152-width)//2,88))
             draw=ImageDraw.Draw(page)
-            label(1230,46,{'INIT':'初始化','TRACK':'直接法','FLOW':'光流辅助','LOST':'跟踪丢失'}[state],23,accent,True)
+            label(1230,46,{'INIT':'初始化','MAP':'深度反馈','TRACK':'帧间直接法' if online else '直接法','FLOW':'光流辅助','LOST':'跟踪丢失'}[state],23,accent,True)
             label(1570,47,f'{i+1:03d} / {n}',20,dim,False,'rm')
             visible=panels is None or i in panels
             if panels is not None:
@@ -214,7 +215,7 @@ def render(root,cap,rows,poses,maps,size,fps,encoder,estimate,panels=None):
             for j,rad,c in ([(start,8,None),(i,5,accent)] if visible else []):
                 x,y=path[j]
                 draw.ellipse((x-rad,y-rad,x+rad,y+rad),fill=c,outline=fg if not j else c,width=2)
-            values=[row['pixels'],f"{float(row['inlier_ratio']):.1%}",f"{float(row['mean_abs_error']):.2f}" if row["mean_abs_error"] else "—"]
+            values=[row.get('available',row['pixels']),f"{float(row['inlier_ratio']):.1%}",f"{float(row['mean_abs_error']):.2f}" if row["mean_abs_error"] else "—"]
             for j,s in enumerate(values):
                 label(1546,568+63*j,s if i and state!='LOST' else '—',26,accent if j==1 else fg,True,'rm')
             draw.line((158,837,158+1142*(i+1)/n,837),fill=mint,width=10)

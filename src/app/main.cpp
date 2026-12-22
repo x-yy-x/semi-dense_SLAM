@@ -24,6 +24,10 @@
 #include "sdslam/frontend/fixed_depth_tracker.h"
 #include "sdslam/mapping/mapper.h"
 
+namespace sdslam {
+int runOnline(VideoSource&, const Camera&, Frame, const cv::CommandLineParser&);
+}
+
 namespace {
 
 const char* stateName(sdslam::TrackingState state) {
@@ -88,6 +92,8 @@ int main(int argc, char** argv) {
         "{path p | | TUM 目录、视频文件或推流地址 }"
         "{usb | 0 | USB 摄像头索引 }"
         "{camera c | config/camera_phone.yaml | 相机参数文件 }"
+        "{online | 0 | 顺序建图和深度反馈，无回环，无窗口 }"
+        "{mapping_config | config/mapping_online.yaml | 在线建图参数 }"
         "{frontend | config/frontend.yaml | 前端参数文件 }"
         "{app_config | config/app.yaml | 运行参数文件 }"
         "{backend_config | config/backend.yaml | 回环参数文件 }"
@@ -138,6 +144,13 @@ int main(int argc, char** argv) {
     sdslam::Camera camera(intrinsics);
     first_frame.gray = camera.undistort(first_frame.gray);
 
+    if (parser.get<int>("online")) {
+        if (parser.get<int>("loop")) {
+            std::cerr << "在线建图使用局部 SE3，尚不支持 Sim3 回环。\n";
+            return 1;
+        }
+        return sdslam::runOnline(video,camera,first_frame,parser);
+    }
     auto tracker =
         std::make_unique<sdslam::FixedDepthTracker>(camera.rectifiedK(),
             parser.get<std::string>("frontend"));

@@ -23,7 +23,7 @@ cmake --build --preset release
 ./build/src/app/Release/slam_app.exe --source=tum --path=data/rgbd_dataset_freiburg1_xyz --camera=config/camera_tum_fr1.yaml --output=results
 ```
 
-当前已接入直接法跟踪、回环与位姿图框架。建图仍使用固定深度，轨迹仅用于前端验证。详见[前端说明](docs/前端预处理.md)。
+当前已接入直接法跟踪、回环与位姿图框架。默认使用固定深度验证前端。添加 `--online=1` 可启用逐帧半稠密建图与深度反馈，该模式使用局部单目尺度，暂不启用回环。详见[前端说明](docs/前端预处理.md)。
 
 ## 目录
 

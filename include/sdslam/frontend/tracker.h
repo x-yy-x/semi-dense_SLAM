@@ -25,7 +25,10 @@ public:
     // 失败时不改写 pose，统计量反映最后一次细层对齐结果。
     bool track(const Frame& frame, const Keyframe& reference, const SE3& prior,
                SE3* pose, TrackStats* stats) override;
+    // 建图种子的像素与预处理选点不一定重合。
+    bool trackMapped(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*);
 private:
+    bool align(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*, bool);
     cv::Mat K_;
     Preprocessor processor_;
     double huber_, lambda_, max_error_, min_inliers_, min_visible_;
