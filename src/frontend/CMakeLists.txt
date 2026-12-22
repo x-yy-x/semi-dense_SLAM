@@ -1,6 +1,7 @@
 add_library(sdslam_frontend STATIC
     tracker.cpp
     direct_tracker.cpp
+    fixed_depth_tracker.cpp
     preprocessor.cpp
 )
 target_include_directories(sdslam_frontend PUBLIC

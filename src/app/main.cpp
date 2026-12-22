@@ -21,36 +21,10 @@
 #include "sdslam/camera/calibration.h"
 #include "sdslam/core/camera.h"
 #include "sdslam/core/config.h"
-#include "sdslam/frontend/tracker.h"
+#include "sdslam/frontend/fixed_depth_tracker.h"
 #include "sdslam/mapping/mapper.h"
 
 namespace {
-
-// 仅供固定深度的 MockMapper 使用。短基线降低视差造成的误差，
-// 临时参考帧不写入地图。换成真实 Mapper 后直接使用 DirectTracker。
-class FixedDepthTracker final : public sdslam::Tracker {
-public:
-    FixedDepthTracker(const cv::Mat& K, const std::string& path) : direct_(K, path) {}
-
-    bool track(const sdslam::Frame& frame, const sdslam::Keyframe& reference,
-               const sdslam::SE3& prior, sdslam::SE3* pose, sdslam::TrackStats* stats) override {
-        // 新关键帧可能经过后端修正，优先采用其位姿和尺度。
-        const bool use_last = !last_.pyramid.empty() && reference.id == reference_id_;
-        const auto& target = use_last ? last_ : reference;
-        if (!direct_.track(frame, target, prior, pose, stats)) return false;
-        reference_id_ = reference.id;
-        last_.pyramid = {frame.gray};
-        last_.T_wc = *pose;
-        last_.depth = reference.depth;
-        last_.scale = reference.scale;
-        return true;
-    }
-
-private:
-    sdslam::DirectTracker direct_;
-    sdslam::Keyframe last_;
-    int reference_id_ = -1;
-};
 
 const char* stateName(sdslam::TrackingState state) {
     switch (state) {
@@ -164,8 +138,8 @@ int main(int argc, char** argv) {
     sdslam::Camera camera(intrinsics);
     first_frame.gray = camera.undistort(first_frame.gray);
 
-    std::unique_ptr<sdslam::Tracker> tracker =
-        std::make_unique<FixedDepthTracker>(camera.rectifiedK(),
+    auto tracker =
+        std::make_unique<sdslam::FixedDepthTracker>(camera.rectifiedK(),
             parser.get<std::string>("frontend"));
     std::cout << "固定深度仅供跟踪调试，轨迹没有真实距离尺度。\n";
     std::unique_ptr<sdslam::Mapper> mapper =
@@ -183,6 +157,7 @@ int main(int argc, char** argv) {
         backend = std::make_unique<sdslam::MockBackend>();
     }
 
+    const auto* frontend = tracker.get();
     sdslam::SlamSystem system(std::move(tracker), std::move(mapper),
                               std::move(backend));
 
@@ -204,7 +179,7 @@ int main(int argc, char** argv) {
 
     std::ofstream diagnostics(output_dir + "/tracking.csv");
     diagnostics << "timestamp,state,pixels,mean_abs_error,inlier_ratio\n"
-                << std::setprecision(15) << first_frame.timestamp << ",INIT,0,0,0\n";
+                << std::setprecision(17) << first_frame.timestamp << ",INIT,0,0,0\n";
     int processed = 1;
     const auto start_time = std::chrono::steady_clock::now();
     sdslam::Frame frame;
@@ -215,9 +190,10 @@ int main(int argc, char** argv) {
         }
         frame.gray = camera.undistort(frame.gray);
         const bool ok = system.processFrame(frame, &pose, &track_stats);
-        diagnostics << frame.timestamp << (ok ? ",TRACK," : ",LOST,")
-                    << track_stats.n_pixels << ',' << track_stats.mean_residual << ','
-                    << track_stats.inlier_ratio << '\n';
+        diagnostics << frame.timestamp << (!ok ? ",LOST," : frontend->usedFlow() ? ",FLOW," : ",TRACK,")
+                    << track_stats.n_pixels << ',';
+        if (!frontend->usedFlow()) diagnostics << track_stats.mean_residual;
+        diagnostics << ',' << track_stats.inlier_ratio << '\n';
         ++processed;
 
         if (display) {
