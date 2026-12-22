@@ -40,8 +40,9 @@ cv::Mat fitPanel(const cv::Mat& image, int width, int height) {
     return resized;
 }
 
-// 在线模式轨迹面板：绘制所有帧轨迹（不仅是关键帧），按主运动平面自适应投影。
-cv::Mat renderOnlineTrajectory(const SlamSystem& system, int width, int height) {
+// 在线模式 3D 轨迹面板：透视投影、显示平滑（不改写 traj.txt）、可旋转视角。
+cv::Mat renderOnlineTrajectory(const SlamSystem& system, int width, int height,
+                               double yaw, double pitch) {
     cv::Mat image(height, width, CV_8UC3, cv::Scalar(20, 20, 20));
     const auto& trajectory = system.trajectory();
     if (trajectory.empty()) {
@@ -50,59 +51,80 @@ cv::Mat renderOnlineTrajectory(const SlamSystem& system, int width, int height) 
                     1, cv::LINE_AA);
         return image;
     }
-    double min_y = trajectory.front().second.translation().y();
-    double max_y = min_y;
-    double min_z = trajectory.front().second.translation().z();
-    double max_z = min_z;
+    std::vector<Eigen::Vector3d> raw;
+    raw.reserve(trajectory.size());
     for (const auto& item : trajectory) {
-        const Eigen::Vector3d& t = item.second.translation();
-        min_y = std::min(min_y, t.y());
-        max_y = std::max(max_y, t.y());
-        min_z = std::min(min_z, t.z());
-        max_z = std::max(max_z, t.z());
+        raw.push_back(item.second.translation());
     }
-    const bool use_y = (max_y - min_y) > (max_z - min_z);
-    std::vector<Eigen::Vector2d> positions;
-    positions.reserve(trajectory.size());
-    for (const auto& item : trajectory) {
-        const Eigen::Vector3d& t = item.second.translation();
-        positions.emplace_back(t.x(), use_y ? t.y() : t.z());
+    // 仅用于显示的指数平滑，保留原始轨迹文件不变，避免细小抖动把显示拉得很剧烈。
+    std::vector<Eigen::Vector3d> smooth(raw.size());
+    smooth.front() = raw.front();
+    const double alpha = 0.22;
+    for (size_t i = 1; i < raw.size(); ++i) {
+        smooth[i] = smooth[i - 1] + alpha * (raw[i] - smooth[i - 1]);
     }
-    Eigen::Vector2d low = positions.front(), high = low;
-    for (const auto& p : positions) {
+    Eigen::Vector3d low = smooth.front(), high = smooth.front();
+    for (const auto& p : smooth) {
         low = low.cwiseMin(p);
         high = high.cwiseMax(p);
     }
-    const Eigen::Vector2d span = high - low;
-    const double factor = std::min(
-        (width - 40.0) / std::max(1e-6, span.x()),
-        (height - 40.0) / std::max(1e-6, span.y()));
-    const Eigen::Vector2d center = 0.5 * low + 0.5 * high;
-    cv::Point previous;
-    for (size_t i = 0; i < positions.size(); ++i) {
-        const Eigen::Vector2d p = (positions[i] - center) * factor;
-        const cv::Point pixel(cvRound(width / 2.0 + p.x()),
-                              cvRound(height / 2.0 - p.y()));
-        if (i) {
-            cv::line(image, previous, pixel, cv::Scalar(80, 200, 80), 1,
-                     cv::LINE_AA);
-        }
+    const Eigen::Vector3d span = high - low;
+    // 给显示范围设一个下限，轨迹只在小范围内抖动时不要把它放大铺满整个面板。
+    const double max_span = std::max({span.x(), span.y(), span.z(), 0.05});
+    const Eigen::Vector3d center = 0.5 * low + 0.5 * high;
+    const double cy = std::cos(yaw), sy = std::sin(yaw);
+    const double cp = std::cos(pitch), sp = std::sin(pitch);
+    const double radius = std::min(width, height) * 0.34;
+    const auto project = [&](const Eigen::Vector3d& p) {
+        const Eigen::Vector3d q = (p - center) / max_span;
+        const double x1 = q.x() * cy - q.y() * sy;
+        const double y1 = q.x() * sy + q.y() * cy;
+        const double z1 = q.z();
+        const double y2 = y1 * cp - z1 * sp;
+        const double z2 = y1 * sp + z1 * cp;
+        return cv::Point(cvRound(width * 0.5 + x1 * radius),
+                         cvRound(height * 0.5 - z2 * radius));
+    };
+    // 在 z=low.z() 平面画 4x4 网格，帮助建立三维空间感。
+    const int grid_count = 4;
+    for (int i = 0; i <= grid_count; ++i) {
+        const double fx = low.x() + span.x() * i / grid_count;
+        const double fy = low.y() + span.y() * i / grid_count;
+        cv::line(image, project(Eigen::Vector3d(fx, low.y(), low.z())),
+                 project(Eigen::Vector3d(fx, high.y(), low.z())),
+                 cv::Scalar(55, 65, 75), 1, cv::LINE_AA);
+        cv::line(image, project(Eigen::Vector3d(low.x(), fy, low.z())),
+                 project(Eigen::Vector3d(high.x(), fy, low.z())),
+                 cv::Scalar(55, 65, 75), 1, cv::LINE_AA);
+    }
+    // 轨迹起点的世界坐标轴。
+    const Eigen::Vector3d origin = smooth.front();
+    const double axis_len = max_span * 0.22;
+    const auto drawAxis = [&](const Eigen::Vector3d& axis, cv::Scalar color,
+                              const char* label) {
+        const cv::Point end = project(origin + axis * axis_len);
+        cv::line(image, project(origin), end, color, 1, cv::LINE_AA);
+        cv::putText(image, label, end + cv::Point(2, -2),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.36, color, 1, cv::LINE_AA);
+    };
+    drawAxis(Eigen::Vector3d::UnitX(), cv::Scalar(80, 80, 240), "X");
+    drawAxis(Eigen::Vector3d::UnitY(), cv::Scalar(80, 220, 80), "Y");
+    drawAxis(Eigen::Vector3d::UnitZ(), cv::Scalar(240, 140, 60), "Z");
+    // 平滑轨迹。
+    cv::Point previous = project(smooth.front());
+    for (size_t i = 1; i < smooth.size(); ++i) {
+        const cv::Point pixel = project(smooth[i]);
+        cv::line(image, previous, pixel, cv::Scalar(80, 210, 90), 2,
+                 cv::LINE_AA);
         previous = pixel;
     }
-    if (!positions.empty()) {
-        const Eigen::Vector2d first = (positions.front() - center) * factor;
-        const Eigen::Vector2d last = (positions.back() - center) * factor;
-        cv::circle(image,
-                   cv::Point(cvRound(width / 2.0 + first.x()),
-                             cvRound(height / 2.0 - first.y())),
-                   3, cv::Scalar(0, 255, 255), -1);
-        cv::circle(image,
-                   cv::Point(cvRound(width / 2.0 + last.x()),
-                             cvRound(height / 2.0 - last.y())),
-                   4, cv::Scalar(0, 180, 255), -1);
-    }
-    cv::putText(image, use_y ? "frames X-Y" : "frames X-Z", cv::Point(8, 20),
-                cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(230, 230, 230), 1,
+    cv::circle(image, project(smooth.front()), 4, cv::Scalar(0, 255, 255), -1);
+    cv::circle(image, project(smooth.back()), 4, cv::Scalar(0, 140, 255), -1);
+    cv::putText(image, "3D trajectory (display smoothed)", cv::Point(8, 18),
+                cv::FONT_HERSHEY_SIMPLEX, 0.42, cv::Scalar(230, 230, 230), 1,
+                cv::LINE_AA);
+    cv::putText(image, "A/D/W/S rotate", cv::Point(8, height - 8),
+                cv::FONT_HERSHEY_SIMPLEX, 0.38, cv::Scalar(180, 190, 200), 1,
                 cv::LINE_AA);
     return image;
 }
@@ -177,7 +199,7 @@ cv::Mat renderOnlineCanvas(const Frame& frame, const SlamSystem& system,
         "available depth: " + std::to_string(available_points),
         "residual: " + std::to_string(stats.mean_residual),
         "inlier: " + std::to_string(stats.inlier_ratio),
-        "ESC / q: quit",
+        "A/D/W/S rotate 3D, q quit",
     };
     int y = 26;
     for (const auto& line : lines) {
@@ -251,8 +273,10 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
         }
     };
 
-    // 可视化缓存：点云/深度/轨迹按 viz_interval 或关键帧变化刷新。
+    // 可视化缓存：点云/深度按 viz_interval 或关键帧变化刷新；3D 轨迹每帧平滑刷新。
     cv::Mat depth_panel, cloud_panel, trajectory_panel;
+    double view_yaw = 0.65;
+    double view_pitch = 0.35;
     int cloud_points = 0;
     int last_keyframe_count = -1;
     int last_loop_count = -1;
@@ -330,7 +354,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
         if (display) {
             const SlamStats slam_stats = system->stats();
             const bool refresh_viz =
-                depth_panel.empty() || cloud_panel.empty() || trajectory_panel.empty() ||
+                depth_panel.empty() || cloud_panel.empty() ||
                 (i % viz_interval == 0) ||
                 slam_stats.keyframes != last_keyframe_count ||
                 slam_stats.loops != last_loop_count ||
@@ -359,12 +383,13 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                     } else {
                         cloud_panel = cv::Mat(240, 320, CV_8UC3, cv::Scalar(25, 25, 25));
                     }
-                    trajectory_panel =
-                        fitPanel(renderOnlineTrajectory(*system, 320, 240), 320, 240);
                 } catch (const std::exception&) {
                     cloud_panel = cv::Mat(240, 320, CV_8UC3, cv::Scalar(25, 25, 25));
                 }
             }
+            trajectory_panel = fitPanel(
+                renderOnlineTrajectory(*system, 320, 240, view_yaw, view_pitch),
+                320, 240);
             const double elapsed =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                               start_time)
@@ -378,6 +403,17 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
             const int key = cv::waitKey(1);
             if (key == 27 || key == 'q') {
                 quit = true;
+            } else if (key == 'a' || key == 'A') {
+                view_yaw -= 0.12;
+            } else if (key == 'd' || key == 'D') {
+                view_yaw += 0.12;
+            } else if (key == 'w' || key == 'W') {
+                view_pitch = std::min(1.2, view_pitch + 0.08);
+            } else if (key == 's' || key == 'S') {
+                view_pitch = std::max(-1.2, view_pitch - 0.08);
+            } else if (key == 'r' || key == 'R') {
+                view_yaw = 0.65;
+                view_pitch = 0.35;
             }
         }
 

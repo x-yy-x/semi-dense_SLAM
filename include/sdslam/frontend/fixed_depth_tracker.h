@@ -68,7 +68,7 @@ public:
                 converged_depth =
                     cv::countNonZero(reference.depth.valid == 1);
             }
-            if (converged_depth >= 100) {
+            if (converged_depth >= 300) {
                 SE3 aligned;
                 TrackStats map_stats;
                 // 地图在本次跟踪成功后才更新，禁止使用当前帧自身产生的深度。
@@ -79,7 +79,7 @@ public:
                     const double angle =
                         Eigen::AngleAxisd(delta.rotation()).angle();
                     // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值。
-                    if (translation < 0.05 && angle < 0.05) {
+                    if (translation < 0.03 && angle < 0.03) {
                         correction_ = translation;
                         mapped_ = true;
                         flow_ = false;

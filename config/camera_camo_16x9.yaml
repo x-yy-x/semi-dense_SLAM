@@ -1,16 +1,16 @@
 %YAML:1.0
 ---
-# Estimated 16:9 center-crop placeholder for Camo virtual camera output.
-# Replace with a chessboard calibration at the final Camo resolution before measurement.
+# Estimated 16:9 center-crop calibration derived from camera_phone_photo.yaml.
+# This is only an estimate for Camo virtual camera; recalibrate at the final Camo resolution.
 image_width: 640
 image_height: 360
 camera_matrix: !!opencv-matrix
    rows: 3
    cols: 3
    dt: d
-   data: [520.0, 0.0, 320.0, 0.0, 520.0, 180.0, 0.0, 0.0, 1.0]
+   data: [436.571683045214, 0.0, 322.6744547516455, 0.0, 436.43570093878657, 174.43075213385467, 0.0, 0.0, 1.0]
 distortion_coefficients: !!opencv-matrix
    rows: 1
    cols: 5
    dt: d
-   data: [0.0, 0.0, 0.0, 0.0, 0.0]
+   data: [0.026226435370145438, 0.1301663300061802, -0.00013024200299835114, 0.0007119720580835405, -0.28112113183215054]

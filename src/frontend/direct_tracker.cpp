@@ -126,6 +126,15 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
             if (p.x >= current[l].cols-1 || p.y >= current[l].rows-1) continue;
             const double rho = depth.rho.at<float>(full);
             if (depth.valid.at<uchar>(full) != 1 || !std::isfinite(rho) || rho <= 0) continue;
+            // 地图反馈时过滤掉相对不确定度过大的深度点，减少稀疏噪声点造成的虚假位移。
+            if (mapped && !depth.sigma.empty() &&
+                depth.sigma.type() == CV_32F &&
+                depth.sigma.size() == depth.rho.size()) {
+                const double sigma = depth.sigma.at<float>(full);
+                if (!std::isfinite(sigma) || sigma <= 0 || sigma / rho > 0.25) {
+                    continue;
+                }
+            }
             const double x = (p.x-K.at<double>(0,2))/K.at<double>(0,0);
             const double y = (p.y-K.at<double>(1,2))/K.at<double>(1,1);
             points.push_back({Eigen::Vector3d(x,y,1)*(ref.scale/rho), sample(reference.pyramid[l],p.x,p.y)});
