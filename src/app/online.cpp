@@ -40,6 +40,73 @@ cv::Mat fitPanel(const cv::Mat& image, int width, int height) {
     return resized;
 }
 
+// 在线模式轨迹面板：绘制所有帧轨迹（不仅是关键帧），按主运动平面自适应投影。
+cv::Mat renderOnlineTrajectory(const SlamSystem& system, int width, int height) {
+    cv::Mat image(height, width, CV_8UC3, cv::Scalar(20, 20, 20));
+    const auto& trajectory = system.trajectory();
+    if (trajectory.empty()) {
+        cv::putText(image, "no trajectory", cv::Point(10, height / 2),
+                    cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(200, 200, 200),
+                    1, cv::LINE_AA);
+        return image;
+    }
+    double min_y = trajectory.front().second.translation().y();
+    double max_y = min_y;
+    double min_z = trajectory.front().second.translation().z();
+    double max_z = min_z;
+    for (const auto& item : trajectory) {
+        const Eigen::Vector3d& t = item.second.translation();
+        min_y = std::min(min_y, t.y());
+        max_y = std::max(max_y, t.y());
+        min_z = std::min(min_z, t.z());
+        max_z = std::max(max_z, t.z());
+    }
+    const bool use_y = (max_y - min_y) > (max_z - min_z);
+    std::vector<Eigen::Vector2d> positions;
+    positions.reserve(trajectory.size());
+    for (const auto& item : trajectory) {
+        const Eigen::Vector3d& t = item.second.translation();
+        positions.emplace_back(t.x(), use_y ? t.y() : t.z());
+    }
+    Eigen::Vector2d low = positions.front(), high = low;
+    for (const auto& p : positions) {
+        low = low.cwiseMin(p);
+        high = high.cwiseMax(p);
+    }
+    const Eigen::Vector2d span = high - low;
+    const double factor = std::min(
+        (width - 40.0) / std::max(1e-6, span.x()),
+        (height - 40.0) / std::max(1e-6, span.y()));
+    const Eigen::Vector2d center = 0.5 * low + 0.5 * high;
+    cv::Point previous;
+    for (size_t i = 0; i < positions.size(); ++i) {
+        const Eigen::Vector2d p = (positions[i] - center) * factor;
+        const cv::Point pixel(cvRound(width / 2.0 + p.x()),
+                              cvRound(height / 2.0 - p.y()));
+        if (i) {
+            cv::line(image, previous, pixel, cv::Scalar(80, 200, 80), 1,
+                     cv::LINE_AA);
+        }
+        previous = pixel;
+    }
+    if (!positions.empty()) {
+        const Eigen::Vector2d first = (positions.front() - center) * factor;
+        const Eigen::Vector2d last = (positions.back() - center) * factor;
+        cv::circle(image,
+                   cv::Point(cvRound(width / 2.0 + first.x()),
+                             cvRound(height / 2.0 - first.y())),
+                   3, cv::Scalar(0, 255, 255), -1);
+        cv::circle(image,
+                   cv::Point(cvRound(width / 2.0 + last.x()),
+                             cvRound(height / 2.0 - last.y())),
+                   4, cv::Scalar(0, 180, 255), -1);
+    }
+    cv::putText(image, use_y ? "frames X-Y" : "frames X-Z", cv::Point(8, 20),
+                cv::FONT_HERSHEY_SIMPLEX, 0.48, cv::Scalar(230, 230, 230), 1,
+                cv::LINE_AA);
+    return image;
+}
+
 // 在线模式实时窗口：当前帧、深度、点云、轨迹与系统状态。
 cv::Mat renderOnlineCanvas(const Frame& frame, const SlamSystem& system,
                            const FixedDepthTracker& tracker,
@@ -97,9 +164,6 @@ cv::Mat renderOnlineCanvas(const Frame& frame, const SlamSystem& system,
     cloud.copyTo(canvas(cv::Rect(960, 0, 320, 240)));
 
     cv::Mat trajectory = fitPanel(trajectory_panel, 320, 240);
-    cv::putText(trajectory, "trajectory X-Z", cv::Point(8, 20),
-                cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(230, 230, 230), 1,
-                cv::LINE_AA);
     trajectory.copyTo(canvas(cv::Rect(640, 240, 320, 240)));
 
     cv::Mat info(240, 320, CV_8UC3, cv::Scalar(25, 32, 42));
@@ -204,6 +268,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
     Frame frame = std::move(first_frame);
     const auto start_time = std::chrono::steady_clock::now();
     bool quit = false;
+    cv::Mat last_canvas;
     while (!quit && (limit <= 0 || i < limit)) {
         if (i > 0) {
             if (!queue->pop(&frame)) {
@@ -294,7 +359,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                         cloud_panel = cv::Mat(240, 320, CV_8UC3, cv::Scalar(25, 25, 25));
                     }
                     trajectory_panel =
-                        fitPanel(renderTrajectory(keys, 320, 240), 320, 240);
+                        fitPanel(renderOnlineTrajectory(*system, 320, 240), 320, 240);
                 } catch (const std::exception&) {
                     cloud_panel = cv::Mat(240, 320, CV_8UC3, cv::Scalar(25, 25, 25));
                 }
@@ -307,6 +372,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
             const cv::Mat canvas = renderOnlineCanvas(
                 frame, *system, *tracker, stats, state, i, fps, depth_panel,
                 cloud_panel, trajectory_panel, cloud_points, available);
+            last_canvas = canvas;
             cv::imshow("semi-dense SLAM online", canvas);
             const int key = cv::waitKey(1);
             if (key == 27 || key == 'q') {
@@ -321,6 +387,9 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
     }
     capture.stop();
     save();
+    if (!last_canvas.empty()) {
+        cv::imwrite((root / "online_preview.png").string(), last_canvas);
+    }
     const auto final_stats = system ? system->stats() : SlamStats{};
     std::cout << i << " frames, MAP=" << accepted << " LOST=" << lost
               << " loops=" << final_stats.loops

@@ -130,12 +130,29 @@ cv::Mat renderPointCloud(const std::vector<CloudPoint>& points, const CameraIntr
 cv::Mat renderTrajectory(const std::vector<KeyframePtr>& keyframes, int width, int height) {
     if (width < 64 || height < 64) throw std::invalid_argument("轨迹画布太小");
     cv::Mat image(height, width, CV_8UC3, cv::Scalar(20, 20, 20));
-    std::vector<Eigen::Vector2d> positions;
+    if (keyframes.empty()) return image;
     for (const auto& kf : keyframes) {
         if (!kf || !validPose(sim3FromSE3(kf->T_wc, kf->scale))) throw std::invalid_argument("非法轨迹位姿");
-        positions.emplace_back(kf->T_wc.translation().x(), kf->T_wc.translation().z());
     }
-    if (positions.empty()) return image;
+    // 选择投影范围更大的水平/垂直轴：相机朝 +Z 时常用 X-Y 或 X-Z 俯视图。
+    double min_y = keyframes.front()->T_wc.translation().y();
+    double max_y = min_y;
+    double min_z = keyframes.front()->T_wc.translation().z();
+    double max_z = min_z;
+    for (const auto& kf : keyframes) {
+        const Eigen::Vector3d& t = kf->T_wc.translation();
+        min_y = std::min(min_y, t.y());
+        max_y = std::max(max_y, t.y());
+        min_z = std::min(min_z, t.z());
+        max_z = std::max(max_z, t.z());
+    }
+    const bool use_y = (max_y - min_y) > (max_z - min_z);
+    std::vector<Eigen::Vector2d> positions;
+    positions.reserve(keyframes.size());
+    for (const auto& kf : keyframes) {
+        const Eigen::Vector3d& t = kf->T_wc.translation();
+        positions.emplace_back(t.x(), use_y ? t.y() : t.z());
+    }
     Eigen::Vector2d low = positions.front(), high = low;
     for (const auto& p : positions) { low = low.cwiseMin(p); high = high.cwiseMax(p); }
     const Eigen::Vector2d span = high - low;
@@ -151,7 +168,8 @@ cv::Mat renderTrajectory(const std::vector<KeyframePtr>& keyframes, int width, i
         cv::circle(image, pixel, 3, cv::Scalar(0, 180, 255), -1);
         previous = pixel;
     }
-    cv::putText(image, "World X-Z / keyframes", {10, 20}, cv::FONT_HERSHEY_SIMPLEX, 0.5, {220, 220, 220});
+    cv::putText(image, use_y ? "World X-Y / keyframes" : "World X-Z / keyframes",
+                {10, 20}, cv::FONT_HERSHEY_SIMPLEX, 0.5, {220, 220, 220});
     return image;
 }
 }  // namespace sdslam
