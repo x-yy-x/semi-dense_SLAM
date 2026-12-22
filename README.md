@@ -40,13 +40,21 @@ cmake --build --preset release
 没有数据集时，可先生成合成闭环序列再运行：
 
 ```powershell
-python scripts/gen_synthetic_demo.py --out data/synthetic_demo --frames 80
+py scripts/gen_synthetic_demo.py --out data/synthetic_demo --frames 80
 ./build/src/app/Release/slam_app.exe --online=1 --loop=1 `
   --backend_config=config/backend_demo.yaml `
   --source=tum --path=data/synthetic_demo `
   --camera=config/camera_phone.yaml --display=0 `
   --output=results/synth_demo_loop
 ```
+
+把演示结果渲染成可直接打开的图片和 GIF（无需 FFmpeg）：
+
+```powershell
+py scripts/render_demo.py --result results/synth_demo_loop --dataset data/synthetic_demo --out results/demo_preview
+```
+
+会生成 `trajectory.png`、`pointcloud.png`、`keyframe_depth.png`、`demo.gif` 和 `metrics.json`。
 
 详见[前端说明](docs/前端预处理.md)和[启动说明](启动说明.md)。
 
