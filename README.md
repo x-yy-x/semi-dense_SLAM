@@ -26,7 +26,7 @@ cmake --build --preset release
 当前已接入直接法跟踪、半稠密建图、回环与位姿图框架。
 
 - 默认模式：`FixedDepthTracker` + `MockMapper`（固定深度调试）；可加 `--mapper=semi_dense` 使用真实建图器。
-- 完整在线模式：`--online=1` 使用 `FixedDepthTracker`（光流/PnP 回退与深度反馈）+ `SemiDenseMapper`，输出逐帧轨迹、关键帧、点云和跟踪统计。
+- 完整在线模式：`--online=1` 使用 `FixedDepthTracker`（光流/PnP 回退与深度反馈）+ `SemiDenseMapper`，异步采集最新帧，支持 `--display=1` 实时显示当前帧/深度/点云/轨迹，并输出逐帧轨迹、关键帧、点云和跟踪统计。
 - 回环与全局 BA：在在线模式或普通模式下加 `--loop=1` 启用 ORB 回环、Sim(3) 位姿图与全局 BA（`config/backend.yaml` 中 `enable_global_ba` 默认开启）。
 
 完整演示示例：

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -8,6 +9,8 @@
 #include "sdslam/core/types.h"
 
 namespace sdslam {
+
+class MjpegClient;
 
 // 帧源配置。type 取 tum / video / usb / phone：
 //   tum   -> path 指向 rgbd_dataset_freiburg1_xyz 目录
@@ -51,6 +54,7 @@ private:
     size_t tum_index_ = 0;
     std::vector<TumEntry> tum_entries_;
     cv::VideoCapture capture_;
+    std::shared_ptr<MjpegClient> mjpeg_;
     cv::Mat raw_;
 };
 

@@ -9,3 +9,6 @@ target_link_libraries(sdslam_camera PUBLIC
     sdslam_core
     ${OpenCV_LIBS}
 )
+if(WIN32)
+    target_link_libraries(sdslam_camera PUBLIC ws2_32)
+endif()

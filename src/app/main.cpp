@@ -26,7 +26,7 @@
 #include "sdslam/mapping/semi_dense_mapper.h"
 
 namespace sdslam {
-int runOnline(VideoSource&, const Camera&, Frame, const cv::CommandLineParser&,
+int runOnline(VideoSource, const Camera&, Frame, const cv::CommandLineParser&,
               const std::string& mapping_config);
 }
 
@@ -103,6 +103,7 @@ int main(int argc, char** argv) {
         "{output o | results | 输出目录 }"
         "{max_frames m | 0 | 最大帧数，0 表示不限 }"
         "{display d | 1 | 是否显示窗口 }"
+        "{viz_interval | 2 | 在线模式点云/深度渲染刷新间隔（帧） }"
         "{width w | 640 | 处理宽度，0 表示保持原尺寸 }"
         "{loop l | 0 | 是否启用 ORB 回环后端 }");
 
@@ -156,8 +157,8 @@ int main(int argc, char** argv) {
                                      : "config/mapping.yaml";
     }
     if (online_mode) {
-        return sdslam::runOnline(video, camera, first_frame, parser,
-                                 mapping_config);
+        return sdslam::runOnline(std::move(video), camera, std::move(first_frame),
+                                 parser, mapping_config);
     }
 
     const std::string mapper_name = parser.get<std::string>("mapper");
