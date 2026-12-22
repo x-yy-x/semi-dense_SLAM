@@ -204,6 +204,7 @@ bool VideoSource::open(const SourceConfig& config, std::string* error) {
     capture_.release();
     mjpeg_.reset();
     raw_.release();
+    last_capture_timestamp_ = -1.0;
 
     bool ok = false;
     if (config.type == "tum") {
@@ -350,8 +351,15 @@ bool VideoSource::readCapture(Frame* frame) {
         cv::resize(gray, gray, cv::Size(), scale, scale, cv::INTER_AREA);
     }
     const double msec = mjpeg_ ? 0.0 : capture_.get(cv::CAP_PROP_POS_MSEC);
-    frame->timestamp = msec > 0.0 ? msec / 1000.0
+    double timestamp = msec > 0.0 ? msec / 1000.0
                                   : static_cast<double>(tum_index_++) / config_.fps;
+    // 摄像头卡顿/重复帧可能给出重复或回退时间戳；保证严格递增，避免建图器拒收或崩溃。
+    if (timestamp <= last_capture_timestamp_) {
+        const double fps = config_.fps > 1.0 ? config_.fps : 1.0;
+        timestamp = last_capture_timestamp_ + 1.0 / fps;
+    }
+    last_capture_timestamp_ = timestamp;
+    frame->timestamp = timestamp;
     frame->gray = gray;
     return true;
 }

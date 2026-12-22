@@ -8,7 +8,8 @@ huber_delta: 5.0
 max_iterations: 10
 lm_lambda_init: 0.001
 # 有效投影数、可见比例、Huber 内点比例及灰度绝对误差上限
-min_points: 40
-min_visible_ratio: 0.30
-min_inlier_ratio: 0.45
-max_mean_residual: 12.0
+# 手机流抖动/压缩噪声下适当放宽，减少直接法频繁退化到 FLOW。
+min_points: 25
+min_visible_ratio: 0.20
+min_inlier_ratio: 0.30
+max_mean_residual: 20.0

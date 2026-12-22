@@ -67,8 +67,9 @@ public:
                 const SE3 delta = pose->inverse()*aligned;
                 const double translation = delta.translation().norm();
                 const double angle = Eigen::AngleAxisd(delta.rotation()).angle();
-                // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值。
-                if (translation < 0.015 && angle < 0.015) {
+                // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值；
+                // 手机抖动时放宽接受门限，让地图深度能及时纠偏。
+                if (translation < 0.05 && angle < 0.05) {
                     correction_ = translation;
                     mapped_ = true;
                     flow_ = false;

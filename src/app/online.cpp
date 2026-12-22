@@ -276,7 +276,8 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
             }
             frame.gray = camera.undistort(frame.gray);
         }
-        if (!system || failures >= 2 || expired) {
+        // 连续丢帧才另起局部段，避免手抖/瞬态模糊触发过度分段。
+        if (!system || failures >= 5 || expired) {
             if (system) {
                 save();
             }

@@ -56,6 +56,7 @@ private:
     cv::VideoCapture capture_;
     std::shared_ptr<MjpegClient> mjpeg_;
     cv::Mat raw_;
+    double last_capture_timestamp_ = -1.0;
 };
 
 }  // namespace sdslam
