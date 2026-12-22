@@ -7,6 +7,8 @@
 
 #include <Eigen/Geometry>
 
+#include "sdslam/core/geometry.h"
+
 namespace sdslam {
 
 SlamSystem::SlamSystem(std::unique_ptr<Tracker> tracker,
@@ -96,8 +98,12 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
     last_pose_ = tracked_pose;
     state_ = TrackingState::kTracking;
 
-    mapper_->update(frame, tracked_pose);
-    if (auto keyframe = mapper_->process(frame, tracked_pose, *reference)) {
+    // 回环后参考关键帧的 scale 可能不再是 1；系统把当前尺度随位姿一起传给建图器。
+    const double reference_scale =
+        reference->scale > 1e-9 ? reference->scale : 1.0;
+    const Sim3 tracked_sim3 = sim3FromSE3(tracked_pose, reference_scale);
+    mapper_->update(frame, tracked_sim3);
+    if (auto keyframe = mapper_->process(frame, tracked_sim3, *reference)) {
         map_.addKeyframe(keyframe);
         map_.setReference(keyframe);
         backend_->addKeyframe(keyframe);

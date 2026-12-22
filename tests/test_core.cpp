@@ -38,6 +38,14 @@ int main() {
     CHECK(!undistorted.empty());
     CHECK(undistorted.size() == blank.size());
 
+    // 去畸变后的有效内参应清零畸变系数，并与 rectifiedK() 一致。
+    const sdslam::CameraIntrinsics rectified = camera.rectifiedIntrinsics();
+    CHECK(rectified.k1 == 0.0 && rectified.k2 == 0.0 && rectified.p1 == 0.0 &&
+          rectified.p2 == 0.0 && rectified.k3 == 0.0);
+    CHECK(rectified.width == 640 && rectified.height == 480);
+    CHECK(std::abs(rectified.fx - camera.rectifiedK().at<double>(0, 0)) < 1e-9);
+    CHECK(std::abs(rectified.cx - camera.rectifiedK().at<double>(0, 2)) < 1e-9);
+
     // 3. 地图能分配编号并保存参考关键帧。
     sdslam::Map map;
     auto keyframe = std::make_shared<sdslam::Keyframe>();

@@ -32,6 +32,9 @@ public:
     const CameraIntrinsics& intrinsics() const { return intrinsics_; }
     const cv::Mat& rectifiedK() const { return rectifiedK_; }
 
+    // 去畸变后的有效针孔内参：K 与 rectifiedK() 一致，畸变系数清零。
+    CameraIntrinsics rectifiedIntrinsics() const;
+
     // 相机系 3D 点投影到像素坐标；z 必须为正。
     Eigen::Vector2d project(const Eigen::Vector3d& p_c) const;
 

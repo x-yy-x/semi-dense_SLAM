@@ -22,6 +22,7 @@
 #include "sdslam/core/config.h"
 #include "sdslam/frontend/tracker.h"
 #include "sdslam/mapping/mapper.h"
+#include "sdslam/mapping/semi_dense_mapper.h"
 
 namespace {
 
@@ -88,6 +89,8 @@ int main(int argc, char** argv) {
         "{usb | 0 | USB 摄像头索引 }"
         "{camera c | config/camera_phone.yaml | 相机参数文件 }"
         "{app_config | config/app.yaml | 运行参数文件 }"
+        "{mapping_config | config/mapping.yaml | 建图参数文件 }"
+        "{mapper | semi_dense | 建图器: semi_dense/mock }"
         "{backend_config | config/backend.yaml | 回环参数文件 }"
         "{output o | results | 输出目录 }"
         "{max_frames m | 0 | 最大帧数，0 表示不限 }"
@@ -137,11 +140,25 @@ int main(int argc, char** argv) {
     }
     sdslam::Camera camera(intrinsics);
     first_frame.gray = camera.undistort(first_frame.gray);
+    const sdslam::CameraIntrinsics rectified_intrinsics =
+        camera.rectifiedIntrinsics();
 
     std::unique_ptr<sdslam::Tracker> tracker =
         std::make_unique<sdslam::MockTracker>();
-    std::unique_ptr<sdslam::Mapper> mapper =
-        std::make_unique<sdslam::MockMapper>(10);
+    std::unique_ptr<sdslam::Mapper> mapper;
+    const std::string mapper_name = parser.get<std::string>("mapper");
+    if (mapper_name == "mock") {
+        mapper = std::make_unique<sdslam::MockMapper>(10);
+    } else if (mapper_name == "semi_dense") {
+        const sdslam::MappingParams mapping_params =
+            sdslam::loadMappingParams(
+                parser.get<std::string>("mapping_config"));
+        mapper = std::make_unique<sdslam::SemiDenseMapper>(
+            rectified_intrinsics, mapping_params);
+    } else {
+        std::cerr << "未知建图器: " << mapper_name << "\n";
+        return 1;
+    }
 
     const bool loop_enabled = parser.get<int>("loop") != 0;
     std::unique_ptr<sdslam::Backend> backend;
@@ -149,7 +166,7 @@ int main(int argc, char** argv) {
         const sdslam::BackendParams backend_params =
             sdslam::loadBackendParams(
                 parser.get<std::string>("backend_config"));
-        backend = std::make_unique<sdslam::OrbBackend>(intrinsics,
+        backend = std::make_unique<sdslam::OrbBackend>(rectified_intrinsics,
                                                        backend_params);
     } else {
         backend = std::make_unique<sdslam::MockBackend>();
@@ -182,6 +199,8 @@ int main(int argc, char** argv) {
         if (!queue->pop(&frame)) {
             break;
         }
+        // 采集线程拿到的是原始图像；跟踪和建图统一使用去畸变后的灰度图。
+        frame.gray = camera.undistort(frame.gray);
         system.processFrame(frame, &pose, &track_stats);
         ++processed;
 

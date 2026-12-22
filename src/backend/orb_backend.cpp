@@ -28,11 +28,12 @@ double depthAt(const DepthMap& depth, const cv::KeyPoint& keypoint) {
             if (x < 0 || y < 0 || x >= depth.width || y >= depth.height) {
                 continue;
             }
-            if (depth.valid.at<unsigned char>(y, x) == 0) {
+            // 只接受已收敛深度；valid=2 是宽先验，不能用于 Sim3/BA。
+            if (depth.valid.at<unsigned char>(y, x) != 1) {
                 continue;
             }
             const float rho = depth.rho.at<float>(y, x);
-            if (rho > 1e-6f) {
+            if (std::isfinite(rho) && rho > 1e-6f) {
                 return 1.0 / static_cast<double>(rho);
             }
         }

@@ -207,13 +207,12 @@ int main(int argc, char** argv) {
     }
     writePly(output / "loop_before.ply", correction->before);
     writePly(output / "loop_after.ply", after);
-    const auto before_rejected = loop_mapping->seedStatistics().fusion_events;
+    // C 的 Sim3 入口已经把回环后的尺度传给 Mapper，下一帧应继续运行而不是抛异常。
     frame.timestamp = last + 1; frame.gray = scene.render(0.04 * last);
-    bool rejected = false;
-    try { loop_system.processFrame(frame, &pose); } catch (const std::logic_error&) { rejected = true; }
-    CHECK(rejected && loop_mapping->seedStatistics().fusion_events == before_rejected);
+    CHECK(loop_system.processFrame(frame, &pose));
+    CHECK(loop_system.state() == TrackingState::kTracking);
     metrics << "scripted_loop_points=" << after.size() << ", max_world_error=" << maximum_error
-        << ", next_SE3_frame_rejected_without_scale_feedback=1\n";
+        << ", post_loop_sim3_scale_frame=1\n";
     std::cout << "scripted loop: points=" << after.size() << ", max_world_error=" << maximum_error << '\n';
     metrics.close(); CHECK(bool(metrics));
     std::cout << "mapping_system passed; artifacts=" << output.u8string() << '\n';

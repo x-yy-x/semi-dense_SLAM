@@ -17,6 +17,18 @@ cv::Mat CameraIntrinsics::D() const {
     return (cv::Mat_<double>(1, 5) << k1, k2, p1, p2, k3);
 }
 
+CameraIntrinsics Camera::rectifiedIntrinsics() const {
+    CameraIntrinsics result;
+    result.fx = rectifiedK_.at<double>(0, 0);
+    result.fy = rectifiedK_.at<double>(1, 1);
+    result.cx = rectifiedK_.at<double>(0, 2);
+    result.cy = rectifiedK_.at<double>(1, 2);
+    result.k1 = result.k2 = result.p1 = result.p2 = result.k3 = 0.0;
+    result.width = intrinsics_.width;
+    result.height = intrinsics_.height;
+    return result;
+}
+
 Camera::Camera(const CameraIntrinsics& intrinsics) : intrinsics_(intrinsics) {
     if (intrinsics_.width <= 0 || intrinsics_.height <= 0) {
         throw std::invalid_argument("相机图像尺寸必须为正");

@@ -294,4 +294,15 @@ KeyframePtr SemiDenseMapper::process(const Frame& frame, const SE3& pose, const 
     return maybeCreate(frame, sim3FromSE3(pose));
 }
 
+void SemiDenseMapper::update(const Frame& frame, const Sim3& pose) {
+    updateDepth(frame, pose);
+}
+
+KeyframePtr SemiDenseMapper::process(const Frame& frame, const Sim3& pose,
+                                     const Keyframe& reference) {
+    if (&reference != reference_.get()) throw std::logic_error("系统参考帧未与建图器绑定");
+    updateDepth(frame, pose);
+    return maybeCreate(frame, pose);
+}
+
 }  // namespace sdslam

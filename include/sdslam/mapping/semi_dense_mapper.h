@@ -67,10 +67,13 @@ public:
     const std::vector<SeedRecord>& seedRecords() const { return records_; }
     SeedStatistics seedStatistics() const;
 
-    // 原接口仅接受 scale=1；发生尺度修正后必须调用显式 Sim3 入口。
+    // 原接口仅接受 scale=1；发生尺度修正后使用 Sim3 入口（SlamSystem 会自动走该入口）。
     // update 后 process 同一时间戳不会重复融合。reference 必须是上述共享对象。
     void update(const Frame& frame, const SE3& pose) override;
     KeyframePtr process(const Frame& frame, const SE3& pose,
+                        const Keyframe& reference) override;
+    void update(const Frame& frame, const Sim3& pose) override;
+    KeyframePtr process(const Frame& frame, const Sim3& pose,
                         const Keyframe& reference) override;
 
 private:

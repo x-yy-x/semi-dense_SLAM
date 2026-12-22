@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sdslam/core/geometry.h"
 #include "sdslam/core/types.h"
 
 namespace sdslam {
@@ -19,6 +20,17 @@ public:
                                 const SE3& pose,
                                 const Keyframe& reference) = 0;
     virtual void update(const Frame& frame, const SE3& pose) = 0;
+
+    // 回环修正后关键帧尺度可能不再是 1，系统用 Sim3 入口把当前尺度传给建图器。
+    // 默认实现退化为 SE3 版本，兼容只实现 SE3 的 Mapper。
+    virtual void update(const Frame& frame, const Sim3& pose) {
+        update(frame, se3FromSim3(pose));
+    }
+    virtual KeyframePtr process(const Frame& frame,
+                                const Sim3& pose,
+                                const Keyframe& reference) {
+        return process(frame, se3FromSim3(pose), reference);
+    }
 };
 
 // 骨架阶段的占位实现：每 every_n 帧生成一个常数深度的关键帧。
