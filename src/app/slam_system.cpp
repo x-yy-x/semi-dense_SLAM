@@ -70,7 +70,7 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
 
     // 常数速度模型只用于给前端一个初值；具体跟踪由 Tracker 决定。
     SE3 prior = last_pose_;
-    if (frames_ > 2) {
+    if (frames_ > 2 && state_ == TrackingState::kTracking) {
         const SE3 velocity = last_pose_ * previous_pose_.inverse();
         prior = velocity * last_pose_;
     }

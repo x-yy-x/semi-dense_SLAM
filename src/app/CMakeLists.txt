@@ -17,8 +17,10 @@ target_link_libraries(sdslam_system PUBLIC
 
 add_executable(slam_app
     main.cpp
+    online.cpp
 )
 target_link_libraries(slam_app PRIVATE
     sdslam_system
+    sdslam_viz
     ${OpenCV_LIBS}
 )

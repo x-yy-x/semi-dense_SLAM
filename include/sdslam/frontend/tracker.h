@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sdslam/core/types.h"
+#include "sdslam/frontend/preprocessor.h"
 
 namespace sdslam {
 
@@ -15,6 +16,23 @@ public:
                        const SE3& prior,
                        SE3* pose,
                        TrackStats* stats) = 0;
+};
+
+// 输入去畸变内参及前端配置。参考帧首层为原分辨率灰度图，rho 为逆深度。
+class DirectTracker final : public Tracker {
+public:
+    DirectTracker(const cv::Mat& rectified_K, const std::string& config_path);
+    // 失败时不改写 pose，统计量反映最后一次细层对齐结果。
+    bool track(const Frame& frame, const Keyframe& reference, const SE3& prior,
+               SE3* pose, TrackStats* stats) override;
+    // 建图种子的像素与预处理选点不一定重合。
+    bool trackMapped(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*);
+private:
+    bool align(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*, bool);
+    cv::Mat K_;
+    Preprocessor processor_;
+    double huber_, lambda_, max_error_, min_inliers_, min_visible_;
+    int iterations_, min_points_;
 };
 
 // 骨架阶段的占位实现：直接返回先验位姿，用于打通端到端数据流。

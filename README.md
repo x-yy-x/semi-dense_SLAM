@@ -23,7 +23,21 @@ cmake --build --preset release
 ./build/src/app/Release/slam_app.exe --source=tum --path=data/rgbd_dataset_freiburg1_xyz --camera=config/camera_tum_fr1.yaml --output=results
 ```
 
-当前仓库是可编译、可运行的骨架：跟踪与稠密建图暂用 Mock 实现，回环检测、Sim(3) 位姿图与 ORB 地标全局 BA 已实现（全局 BA 默认用 Eigen 兜底，可选启用 Ceres）；前端直接法与逆深度滤波由对应模块继续填充。
+当前已接入直接法跟踪、半稠密建图、回环与位姿图框架。
+
+- 默认模式：`FixedDepthTracker` + `MockMapper`（固定深度调试）；可加 `--mapper=semi_dense` 使用真实建图器。
+- 完整在线模式：`--online=1` 使用 `FixedDepthTracker`（光流/PnP 回退与深度反馈）+ `SemiDenseMapper`，输出逐帧轨迹、关键帧、点云和跟踪统计。
+- 回环与全局 BA：在在线模式或普通模式下加 `--loop=1` 启用 ORB 回环、Sim(3) 位姿图与全局 BA（`config/backend.yaml` 中 `enable_global_ba` 默认开启）。
+
+完整演示示例：
+
+```powershell
+./build/src/app/Release/slam_app.exe --online=1 --loop=1 `
+  --source=tum --path=data/rgbd_dataset_freiburg1_xyz `
+  --camera=config/camera_tum_fr1.yaml --output=results/tum_run
+```
+
+详见[前端说明](docs/前端预处理.md)和[启动说明](启动说明.md)。
 
 ## 目录
 

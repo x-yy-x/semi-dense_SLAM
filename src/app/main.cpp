@@ -2,6 +2,7 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
@@ -20,9 +21,14 @@
 #include "sdslam/camera/calibration.h"
 #include "sdslam/core/camera.h"
 #include "sdslam/core/config.h"
-#include "sdslam/frontend/tracker.h"
+#include "sdslam/frontend/fixed_depth_tracker.h"
 #include "sdslam/mapping/mapper.h"
 #include "sdslam/mapping/semi_dense_mapper.h"
+
+namespace sdslam {
+int runOnline(VideoSource&, const Camera&, Frame, const cv::CommandLineParser&,
+              const std::string& mapping_config);
+}
 
 namespace {
 
@@ -88,9 +94,11 @@ int main(int argc, char** argv) {
         "{path p | | TUM 目录、视频文件或推流地址 }"
         "{usb | 0 | USB 摄像头索引 }"
         "{camera c | config/camera_phone.yaml | 相机参数文件 }"
+        "{online | 0 | 顺序建图和深度反馈，无窗口 }"
+        "{mapping_config | | 建图参数文件；空时在线模式用 config/mapping_online.yaml，普通模式用 config/mapping.yaml }"
+        "{frontend | config/frontend.yaml | 前端参数文件 }"
         "{app_config | config/app.yaml | 运行参数文件 }"
-        "{mapping_config | config/mapping.yaml | 建图参数文件 }"
-        "{mapper | semi_dense | 建图器: semi_dense/mock }"
+        "{mapper | mock | 建图器: semi_dense/mock }"
         "{backend_config | config/backend.yaml | 回环参数文件 }"
         "{output o | results | 输出目录 }"
         "{max_frames m | 0 | 最大帧数，0 表示不限 }"
@@ -132,32 +140,44 @@ int main(int argc, char** argv) {
     try {
         // 统一使用带尺寸/宽高比检查的标定读取，按实际帧尺寸缩放内参。
         intrinsics = sdslam::loadCalibration(camera_path, first_frame.gray.size());
-    } catch (const std::exception& calibration_error) {
-        std::cerr << "读取标定失败，回退到宽松解析: " << calibration_error.what()
-                  << "\n";
-        intrinsics = sdslam::loadCameraIntrinsics(
-            camera_path, first_frame.gray.cols, first_frame.gray.rows);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << "\n";
+        return 1;
     }
     sdslam::Camera camera(intrinsics);
     first_frame.gray = camera.undistort(first_frame.gray);
     const sdslam::CameraIntrinsics rectified_intrinsics =
         camera.rectifiedIntrinsics();
 
-    std::unique_ptr<sdslam::Tracker> tracker =
-        std::make_unique<sdslam::MockTracker>();
-    std::unique_ptr<sdslam::Mapper> mapper;
+    const bool online_mode = parser.get<int>("online") != 0;
+    std::string mapping_config = parser.get<std::string>("mapping_config");
+    if (mapping_config.empty()) {
+        mapping_config = online_mode ? "config/mapping_online.yaml"
+                                     : "config/mapping.yaml";
+    }
+    if (online_mode) {
+        return sdslam::runOnline(video, camera, first_frame, parser,
+                                 mapping_config);
+    }
+
     const std::string mapper_name = parser.get<std::string>("mapper");
-    if (mapper_name == "mock") {
-        mapper = std::make_unique<sdslam::MockMapper>(10);
-    } else if (mapper_name == "semi_dense") {
-        const sdslam::MappingParams mapping_params =
-            sdslam::loadMappingParams(
-                parser.get<std::string>("mapping_config"));
-        mapper = std::make_unique<sdslam::SemiDenseMapper>(
-            rectified_intrinsics, mapping_params);
-    } else {
+    if (mapper_name != "mock" && mapper_name != "semi_dense") {
         std::cerr << "未知建图器: " << mapper_name << "\n";
         return 1;
+    }
+    const bool use_real_mapper = mapper_name == "semi_dense";
+    auto tracker = std::make_unique<sdslam::FixedDepthTracker>(
+        camera.rectifiedK(), parser.get<std::string>("frontend"),
+        use_real_mapper);
+    if (!use_real_mapper) {
+        std::cout << "固定深度仅供跟踪调试，轨迹没有真实距离尺度。\n";
+    }
+    std::unique_ptr<sdslam::Mapper> mapper;
+    if (use_real_mapper) {
+        mapper = std::make_unique<sdslam::SemiDenseMapper>(
+            rectified_intrinsics, sdslam::loadMappingParams(mapping_config));
+    } else {
+        mapper = std::make_unique<sdslam::MockMapper>(10);
     }
 
     const bool loop_enabled = parser.get<int>("loop") != 0;
@@ -172,6 +192,7 @@ int main(int argc, char** argv) {
         backend = std::make_unique<sdslam::MockBackend>();
     }
 
+    const auto* frontend = tracker.get();
     sdslam::SlamSystem system(std::move(tracker), std::move(mapper),
                               std::move(backend));
 
@@ -191,6 +212,9 @@ int main(int argc, char** argv) {
     const bool display = parser.get<int>("display") != 0;
     const int max_frames = parser.get<int>("max_frames");
 
+    std::ofstream diagnostics(output_dir + "/tracking.csv");
+    diagnostics << "timestamp,state,pixels,mean_abs_error,inlier_ratio\n"
+                << std::setprecision(17) << first_frame.timestamp << ",INIT,0,0,0\n";
     int processed = 1;
     const auto start_time = std::chrono::steady_clock::now();
     sdslam::Frame frame;
@@ -201,7 +225,11 @@ int main(int argc, char** argv) {
         }
         // 采集线程拿到的是原始图像；跟踪和建图统一使用去畸变后的灰度图。
         frame.gray = camera.undistort(frame.gray);
-        system.processFrame(frame, &pose, &track_stats);
+        const bool ok = system.processFrame(frame, &pose, &track_stats);
+        diagnostics << frame.timestamp << (!ok ? ",LOST," : frontend->usedFlow() ? ",FLOW," : ",TRACK,")
+                    << track_stats.n_pixels << ',';
+        if (!frontend->usedFlow()) diagnostics << track_stats.mean_residual;
+        diagnostics << ',' << track_stats.inlier_ratio << '\n';
         ++processed;
 
         if (display) {
