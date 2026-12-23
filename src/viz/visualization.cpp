@@ -33,12 +33,21 @@ std::vector<CloudPoint> extractPointCloud(const std::vector<KeyframePtr>& keyfra
                                          const CloudColorOptions& color) {
     if (!validCamera(camera) || !std::isfinite(max_relative_sigma) || max_relative_sigma <= 0)
         throw std::invalid_argument("非法点云相机或不确定度门限");
-    if ((color.mode != CloudColorMode::kGray && color.mode != CloudColorMode::kDepth) ||
-        !std::isfinite(color.min_depth) || color.min_depth <= 0 ||
-        !std::isfinite(color.max_depth) || color.max_depth <= color.min_depth)
-        throw std::invalid_argument("非法点云颜色模式或深度区间");
+    if (color.mode != CloudColorMode::kGray && color.mode != CloudColorMode::kDepth &&
+        color.mode != CloudColorMode::kInverseDepth)
+        throw std::invalid_argument("非法点云颜色模式");
+    if (color.mode == CloudColorMode::kDepth &&
+        (!std::isfinite(color.min_depth) || color.min_depth <= 0 ||
+         !std::isfinite(color.max_depth) || color.max_depth <= color.min_depth))
+        throw std::invalid_argument("非法深度颜色区间");
+    if (color.mode == CloudColorMode::kInverseDepth &&
+        (!std::isfinite(color.min_inverse_depth) || color.min_inverse_depth <= 0 ||
+         !std::isfinite(color.max_inverse_depth) ||
+         color.max_inverse_depth <= color.min_inverse_depth))
+        throw std::invalid_argument("非法逆深度颜色区间");
     cv::Mat palette;
-    if (color.mode == CloudColorMode::kDepth) {
+    if (color.mode == CloudColorMode::kDepth ||
+        color.mode == CloudColorMode::kInverseDepth) {
         cv::Mat ramp(1, 256, CV_8U);
         for (int i = 0; i < 256; ++i) ramp.at<unsigned char>(0, i) = static_cast<unsigned char>(i);
         cv::applyColorMap(ramp, palette, cv::COLORMAP_TURBO);
@@ -62,6 +71,13 @@ std::vector<CloudPoint> extractPointCloud(const std::vector<KeyframePtr>& keyfra
             if (color.mode == CloudColorMode::kDepth) {
                 const auto index = cv::saturate_cast<unsigned char>(255.0 * std::clamp(
                     (kf->scale / rho - color.min_depth) / (color.max_depth - color.min_depth), 0.0, 1.0));
+                const auto bgr = palette.at<cv::Vec3b>(0, index);
+                rgb = cv::Vec3b(bgr[2], bgr[1], bgr[0]);
+            } else if (color.mode == CloudColorMode::kInverseDepth) {
+                const auto index = cv::saturate_cast<unsigned char>(255.0 * std::clamp(
+                    (rho - color.min_inverse_depth) /
+                        (color.max_inverse_depth - color.min_inverse_depth),
+                    0.0, 1.0));
                 const auto bgr = palette.at<cv::Vec3b>(0, index);
                 rgb = cv::Vec3b(bgr[2], bgr[1], bgr[0]);
             }

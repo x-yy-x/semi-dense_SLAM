@@ -12,11 +12,13 @@ struct CloudPoint {
     int keyframe_id = -1;
 };
 
-enum class CloudColorMode { kGray, kDepth };
+enum class CloudColorMode { kGray, kDepth, kInverseDepth };
 struct CloudColorOptions {
     CloudColorMode mode = CloudColorMode::kGray;
     // 深度颜色使用 scale / rho，单位与世界平移一致；不是世界 Z 或观察相机 Z。
     double min_depth = 0.2, max_depth = 20.0;
+    // 逆深度颜色使用局部 rho，适合与原图叠加显示。
+    double min_inverse_depth = 0.05, max_inverse_depth = 5.0;
 };
 
 // 只提取 valid=1；每次调用读取最新位姿并使用 transformToWorld。

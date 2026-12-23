@@ -13,6 +13,7 @@ using Mat8 = Eigen::Matrix<double, 8, 8>;
 struct Sample {
     Eigen::Vector3d xyz;
     double gray;
+    double weight = 1.0;
 };
 struct Alignment {
     SE3 cr;
@@ -47,9 +48,10 @@ System evaluate(const Alignment& state, const std::vector<Sample>& points,
         if (!(u >= 1 && v >= 1 && u < image.cols-2 && v < image.rows-2)) continue;
         const double r = sample(image,u,v) - state.gain*p.gray - state.bias;
         const double e = std::abs(r);
-        const double weight = e <= delta ? 1 : delta/e;
-        sys.cost += e <= delta ? 0.5*r*r : delta*(e-0.5*delta);
-        sys.error += e;
+        const double base_weight = p.weight;
+        const double weight = base_weight * (e <= delta ? 1.0 : delta / e);
+        sys.cost += base_weight * (e <= delta ? 0.5*r*r : delta*(e-0.5*delta));
+        sys.error += base_weight * e;
         ++sys.count;
         if (e <= delta) ++sys.inliers;
         const double a = fx*0.5*(sample(image,u+1,v)-sample(image,u-1,v));
@@ -126,18 +128,23 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
             if (p.x >= current[l].cols-1 || p.y >= current[l].rows-1) continue;
             const double rho = depth.rho.at<float>(full);
             if (depth.valid.at<uchar>(full) != 1 || !std::isfinite(rho) || rho <= 0) continue;
-            // 地图反馈时过滤掉相对不确定度过大的深度点，减少稀疏噪声点造成的虚假位移。
-            if (mapped && !depth.sigma.empty() &&
-                depth.sigma.type() == CV_32F &&
+            double depth_weight = 1.0;
+            // 使用逆深度不确定性加权：相对不确定度越大，对光度跟踪的贡献越小。
+            if (!depth.sigma.empty() && depth.sigma.type() == CV_32F &&
                 depth.sigma.size() == depth.rho.size()) {
                 const double sigma = depth.sigma.at<float>(full);
-                if (!std::isfinite(sigma) || sigma <= 0 || sigma / rho > 0.25) {
-                    continue;
-                }
+                if (!std::isfinite(sigma) || sigma <= 0) continue;
+                const double relative_sigma = sigma / rho;
+                if (mapped && relative_sigma > 0.25) continue;
+                const double ratio = relative_sigma / 0.15;
+                depth_weight = 1.0 / (1.0 + ratio * ratio);
+                depth_weight = std::max(0.05, depth_weight);
             }
             const double x = (p.x-K.at<double>(0,2))/K.at<double>(0,0);
             const double y = (p.y-K.at<double>(1,2))/K.at<double>(1,1);
-            points.push_back({Eigen::Vector3d(x,y,1)*(ref.scale/rho), sample(reference.pyramid[l],p.x,p.y)});
+            points.push_back({Eigen::Vector3d(x,y,1)*(ref.scale/rho),
+                              sample(reference.pyramid[l],p.x,p.y),
+                              depth_weight});
         }
         const int required = std::max(min_points_, int(std::ceil(min_visible_*points.size())));
         System sys = evaluate(state, points, current[l], K, huber_);

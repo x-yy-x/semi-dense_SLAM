@@ -43,8 +43,39 @@ public:
             return step.translation().norm() < 0.15 &&
                    Eigen::AngleAxisd(step.rotation()).angle() < 0.25;
         };
-        if (!direct_.track(frame, target, prior, pose, stats) || (feedback_ && !plausible())) {
-            if (!trackFlow(frame, target, pose, stats) || (feedback_ && !plausible())) {
+
+        int converged_depth = 0;
+        if (feedback_ && !reference.depth.valid.empty() &&
+            reference.depth.valid.type() == CV_8U) {
+            converged_depth = cv::countNonZero(reference.depth.valid == 1);
+        }
+
+        // 参考关键帧真实深度足够时，按论文思路优先直接对齐参考帧深度图，
+        // 并使用逆深度不确定性加权；失败时再回退单位平面帧间跟踪/光流。
+        bool used_map_primary = false;
+        if (feedback_ && converged_depth >= 300) {
+            SE3 map_pose;
+            TrackStats map_stats;
+            if (direct_.trackMapped(frame, reference, prior, &map_pose,
+                                    &map_stats)) {
+                const SE3 step = last_.T_wc.inverse() * map_pose;
+                if (step.translation().norm() < 0.15 &&
+                    Eigen::AngleAxisd(step.rotation()).angle() < 0.25) {
+                    correction_ = step.translation().norm();
+                    mapped_ = true;
+                    flow_ = false;
+                    *pose = map_pose;
+                    if (stats) *stats = map_stats;
+                    used_map_primary = true;
+                }
+            }
+        }
+
+        if (!used_map_primary &&
+            (!direct_.track(frame, target, prior, pose, stats) ||
+             (feedback_ && !plausible()))) {
+            if (!trackFlow(frame, target, pose, stats) ||
+                (feedback_ && !plausible())) {
                 // 单帧失败后先尝试跨帧跟踪。连续失败则以当前图像重新起段，
                 // 保留最后位姿作为局部坐标原点，缺失区间仍标为 LOST。
                 if (lost_ && !feedback_) {
@@ -59,15 +90,9 @@ public:
             }
             flow_ = true;
         }
-        if (feedback_) {
+        if (feedback_ && !used_map_primary) {
             // 只有收敛深度足够多时才用地图深度纠偏；少量点无法约束 6DoF，
             // 原地环视时会在每帧给出虚假平移并累积成很远的轨迹漂移。
-            int converged_depth = 0;
-            if (!reference.depth.valid.empty() &&
-                reference.depth.valid.type() == CV_8U) {
-                converged_depth =
-                    cv::countNonZero(reference.depth.valid == 1);
-            }
             if (converged_depth >= 300) {
                 SE3 aligned;
                 TrackStats map_stats;
