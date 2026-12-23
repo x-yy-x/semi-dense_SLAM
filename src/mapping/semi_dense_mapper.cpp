@@ -223,17 +223,42 @@ void SemiDenseMapper::updateDepth(const Frame& frame, const Sim3& pose) {
         const Eigen::Vector2d pixel(seed.x, seed.y);
         auto& record = records_.at(seed.record_index);
         ++record.search_attempts;
+        // 对应 LSD-SLAM 对失败观测增大不确定度的处理：已收敛深度若连续匹配
+        // 失败，说明参考深度可能已过时或错误，重新打开以便宽区间搜索。
+        const auto note_failure = [&]() {
+            if (state.valid != 1) return;
+            if (++seed.failed_observations < 12) return;
+            const double reopen_sigma = std::max(
+                {3.0 * state.sigma, 0.05 * state.rho,
+                 2.0 * options_.filter.convergence_sigma});
+            if (seed.filter.reopen(reopen_sigma)) ++stats_.reopened;
+            seed.failed_observations = 0;
+        };
         const auto match = searchEpipolar(reference_->pyramid.front(), frame.gray, pixel,
                                           camera_, camera_, relative, lower, upper, options_.search);
-        if (match.status != EpipolarSearchStatus::kSuccess) { ++stats_.search_rejected; continue; }
+        if (match.status != EpipolarSearchStatus::kSuccess) {
+            ++stats_.search_rejected;
+            if (match.status == EpipolarSearchStatus::kNoMatch ||
+                match.status == EpipolarSearchStatus::kAmbiguousMatch ||
+                match.status == EpipolarSearchStatus::kBoundaryMatch)
+                note_failure();
+            continue;
+        }
         ++stats_.matched;
         ++record.successful_matches;
         const auto observation = estimateDepthObservation(pixel, match.pixel_current, camera_, camera_,
                                                            relative, options_.observation);
-        if (observation.status != DepthObservationStatus::kSuccess) { ++stats_.observation_rejected; continue; }
+        if (observation.status != DepthObservationStatus::kSuccess) {
+            ++stats_.observation_rejected;
+            note_failure();
+            continue;
+        }
         if (seed.filter.update(observation, sequence_).status == DepthFilterUpdateStatus::kUpdated) {
             ++stats_.fused;
             ++record.fused_observations;
+            seed.failed_observations = 0;
+        } else {
+            note_failure();
         }
     }
     if (stats_.fused > 0) { last_observation_relative_ = relative; have_observation_pose_ = true; }
@@ -243,7 +268,30 @@ void SemiDenseMapper::updateDepth(const Frame& frame, const Sim3& pose) {
 KeyframePtr SemiDenseMapper::maybeCreate(const Frame& frame, const Sim3& pose) {
     if (processed_timestamp_ == frame.timestamp) return nullptr;
     processed_timestamp_ = frame.timestamp;
-    if (decideKeyframe(*reference_, pose, sequence_ - reference_sequence_, std::nullopt,
+    // 对应 LSD-SLAM 的 pointUsage：参考帧收敛点中仍落在当前视野内的比例。
+    // 视角快速变化时即使平移不足，也应在参考深度大量离开画面前切换关键帧。
+    const Sim3 check_relative = relativeSim3(
+        sim3FromSE3(reference_->T_wc, reference_->scale), pose);
+    std::size_t converged_seeds = 0, visible_seeds = 0;
+    for (const auto& seed : seeds_) {
+        if (seed.filter.state().valid != 1) continue;
+        ++converged_seeds;
+        const double rho = seed.filter.state().rho;
+        const Eigen::Vector3d ray((seed.x - camera_.cx) / camera_.fx,
+                                  (seed.y - camera_.cy) / camera_.fy, 1.0);
+        const Eigen::Vector3d q =
+            check_relative.scale * (check_relative.rotation * ray) / rho +
+            check_relative.translation;
+        if (!q.allFinite() || q.z() <= 0.0) continue;
+        const double u = camera_.fx * q.x() / q.z() + camera_.cx;
+        const double v = camera_.fy * q.y() / q.z() + camera_.cy;
+        if (u >= 0.0 && v >= 0.0 && u <= camera_.width - 1.0 &&
+            v <= camera_.height - 1.0) ++visible_seeds;
+    }
+    std::optional<double> visible_fraction;
+    if (converged_seeds > 0)
+        visible_fraction = double(visible_seeds) / double(converged_seeds);
+    if (decideKeyframe(*reference_, pose, sequence_ - reference_sequence_, visible_fraction,
                       options_.policy).status != KeyframeDecisionStatus::kCreate) return nullptr;
     auto created = createPropagatedKeyframe(frame, pose, *reference_, camera_, camera_, options_.creation);
     if (!created.keyframe) return nullptr;

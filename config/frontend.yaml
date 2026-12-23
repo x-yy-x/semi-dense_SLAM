@@ -13,3 +13,7 @@ min_points: 25
 min_visible_ratio: 0.20
 min_inlier_ratio: 0.30
 max_mean_residual: 20.0
+# 灰度噪声标准差，与逆深度方差共同决定每个点的光度权重（默认 4.0）。
+pixel_noise: 4.0
+# 是否叠加 LSD-SLAM 的深度不确定度-运动耦合权重；默认关闭以保持 TUM 调优结果。
+motion_weight: 0

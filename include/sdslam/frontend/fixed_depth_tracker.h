@@ -23,8 +23,10 @@ public:
         correction_ = 0;
         if (feedback_ && !use_last) {
             if (plane_.empty())
+                // sigma=0 表示它是单位深度几何先验而非带不确定性的地图深度。
                 plane_ = {frame.gray.cols, frame.gray.rows,
-                          cv::Mat::ones(frame.gray.size(), CV_32F), {},
+                          cv::Mat::ones(frame.gray.size(), CV_32F),
+                          cv::Mat::zeros(frame.gray.size(), CV_32F),
                           cv::Mat::ones(frame.gray.size(), CV_8U)};
             last_.pyramid = {reference.pyramid.front()};
             last_.depth = plane_;

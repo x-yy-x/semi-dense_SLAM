@@ -13,7 +13,8 @@ using Mat8 = Eigen::Matrix<double, 8, 8>;
 struct Sample {
     Eigen::Vector3d xyz;
     double gray;
-    double weight = 1.0;
+    // 逆深度相对标准差 sigma_rho/rho；0 表示使用固定深度先验（无需深度加权）。
+    double relative_sigma = 0.0;
 };
 struct Alignment {
     SE3 cr;
@@ -36,10 +37,15 @@ double sample(const cv::Mat& image, double u, double v) {
 }
 
 // 投影到当前帧，累积加权光度误差。位姿采用左扰动，最后两维补偿曝光。
+// 默认使用逆深度相对不确定度加权；开启 motion_weight 后叠加 LSD-SLAM 的
+// 运动自适应项 1 / (sigma_pixel^2 + sigma_depth^2 * (dI/ddepth)^2)，
+// 其中 dI/ddepth 由当前图像梯度和该点深度变化引起的光流计算。
 System evaluate(const Alignment& state, const std::vector<Sample>& points,
-                const cv::Mat& image, const cv::Mat& K, double delta) {
+                const cv::Mat& image, const cv::Mat& K, double delta,
+                double pixel_noise, bool motion_weight) {
     System sys;
     const double fx = K.at<double>(0,0), fy = K.at<double>(1,1);
+    const double noise2 = pixel_noise * pixel_noise;
     for (const auto& p : points) {
         const Eigen::Vector3d q = state.cr * p.xyz;
         if (q.z() <= 0) continue;
@@ -48,14 +54,35 @@ System evaluate(const Alignment& state, const std::vector<Sample>& points,
         if (!(u >= 1 && v >= 1 && u < image.cols-2 && v < image.rows-2)) continue;
         const double r = sample(image,u,v) - state.gain*p.gray - state.bias;
         const double e = std::abs(r);
-        const double base_weight = p.weight;
-        const double weight = base_weight * (e <= delta ? 1.0 : delta / e);
-        sys.cost += base_weight * (e <= delta ? 0.5*r*r : delta*(e-0.5*delta));
-        sys.error += base_weight * e;
+        const double gx = 0.5*(sample(image,u+1,v)-sample(image,u-1,v));
+        const double gy = 0.5*(sample(image,u,v+1)-sample(image,u,v-1));
+        double uncertainty_weight = 1.0;
+        if (p.relative_sigma > 0.0) {
+            // 相对不确定度先验：远处/未充分收敛点整体降权。
+            const double ratio = p.relative_sigma / 0.15;
+            const double prior_weight = std::max(0.05, 1.0 / (1.0 + ratio * ratio));
+            uncertainty_weight = prior_weight;
+            if (motion_weight) {
+                // 参考帧深度 depth = xyz.z()；纯旋转时 dq/ddepth 不改变投影，权重不变。
+                const double depth = p.xyz.z();
+                const Eigen::Vector3d a_vec = state.cr.linear() * (p.xyz / depth);
+                const double qz2 = q.z() * q.z();
+                const double du_dd = fx * (a_vec.x()*q.z() - q.x()*a_vec.z()) / qz2;
+                const double dv_dd = fy * (a_vec.y()*q.z() - q.y()*a_vec.z()) / qz2;
+                const double dr_dd = gx * du_dd + gy * dv_dd;
+                const double sigma_depth = depth * p.relative_sigma;
+                const double motion =
+                    noise2 / (noise2 + sigma_depth * sigma_depth * dr_dd * dr_dd);
+                uncertainty_weight = std::max(prior_weight * std::max(motion, 0.02), 0.002);
+            }
+        }
+        const double huber_weight = e <= delta ? 1.0 : delta / e;
+        const double weight = uncertainty_weight * huber_weight;
+        sys.cost += uncertainty_weight * (e <= delta ? 0.5*r*r : delta*(e-0.5*delta));
+        sys.error += uncertainty_weight * e;
         ++sys.count;
         if (e <= delta) ++sys.inliers;
-        const double a = fx*0.5*(sample(image,u+1,v)-sample(image,u-1,v));
-        const double b = fy*0.5*(sample(image,u,v+1)-sample(image,u,v-1));
+        const double a = fx*gx, b = fy*gy;
         const double c = -a*x-b*y;
         Vec8 J;
         J << a/q.z(), b/q.z(), c/q.z(), y*c-b, a-x*c, x*b-y*a, -p.gray, -1;
@@ -86,7 +113,13 @@ DirectTracker::DirectTracker(const cv::Mat& K, const std::string& path)
     fs["min_visible_ratio"] >> min_visible_;
     fs["min_inlier_ratio"] >> min_inliers_;
     fs["max_mean_residual"] >> max_error_;
+    pixel_noise_ = 4.0;
+    if (!fs["pixel_noise"].empty()) fs["pixel_noise"] >> pixel_noise_;
+    int motion = 0;
+    if (!fs["motion_weight"].empty()) fs["motion_weight"] >> motion;
+    motion_weight_ = motion != 0;
     if (!(huber_ > 0 && lambda_ > 0 && iterations_ > 0 && min_points_ >= 8 &&
+          pixel_noise_ > 0 && (motion == 0 || motion == 1) &&
           min_visible_ > 0 && min_visible_ <= 1 && min_inliers_ > 0 &&
           min_inliers_ <= 1 && max_error_ > 0))
         throw std::invalid_argument("跟踪配置无效");
@@ -128,26 +161,27 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
             if (p.x >= current[l].cols-1 || p.y >= current[l].rows-1) continue;
             const double rho = depth.rho.at<float>(full);
             if (depth.valid.at<uchar>(full) != 1 || !std::isfinite(rho) || rho <= 0) continue;
-            double depth_weight = 1.0;
-            // 使用逆深度不确定性加权：相对不确定度越大，对光度跟踪的贡献越小。
+            double relative_sigma = 0.0;
+            // 真实地图深度携带 sigma_rho；相对不确定度直接进入光度权重。
             if (!depth.sigma.empty() && depth.sigma.type() == CV_32F &&
                 depth.sigma.size() == depth.rho.size()) {
                 const double sigma = depth.sigma.at<float>(full);
-                if (!std::isfinite(sigma) || sigma <= 0) continue;
-                const double relative_sigma = sigma / rho;
-                if (mapped && relative_sigma > 0.25) continue;
-                const double ratio = relative_sigma / 0.15;
-                depth_weight = 1.0 / (1.0 + ratio * ratio);
-                depth_weight = std::max(0.05, depth_weight);
+                if (!std::isfinite(sigma) || sigma <= 0) {
+                    // 真实地图出现非法 sigma 时跳过；单位平面先验 sigma=0 视为无不确定性。
+                    if (mapped) continue;
+                } else {
+                    relative_sigma = sigma / rho;
+                    if (mapped && relative_sigma > 0.25) continue;
+                }
             }
             const double x = (p.x-K.at<double>(0,2))/K.at<double>(0,0);
             const double y = (p.y-K.at<double>(1,2))/K.at<double>(1,1);
             points.push_back({Eigen::Vector3d(x,y,1)*(ref.scale/rho),
                               sample(reference.pyramid[l],p.x,p.y),
-                              depth_weight});
+                              relative_sigma});
         }
         const int required = std::max(min_points_, int(std::ceil(min_visible_*points.size())));
-        System sys = evaluate(state, points, current[l], K, huber_);
+        System sys = evaluate(state, points, current[l], K, huber_, pixel_noise_, motion_weight_);
         if (sys.count < required) {
             if (l == 0) return false;
             continue;
@@ -159,7 +193,7 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
             const Vec8 d = H.ldlt().solve(-sys.g);
             if (!d.allFinite() || d.norm() < 1e-7) break;
             const auto trial = step(state,d);
-            const auto candidate = evaluate(trial,points,current[l],K,huber_);
+            const auto candidate = evaluate(trial,points,current[l],K,huber_,pixel_noise_,motion_weight_);
             if (trial.gain > 0.25 && trial.gain < 4 && candidate.count >= required &&
                 candidate.cost/candidate.count < sys.cost/sys.count) {
                 state = trial;

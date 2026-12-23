@@ -567,11 +567,12 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                 backend = std::make_unique<MockBackend>();
             }
             SemiDenseMapperOptions mapper_options = mapperOptionsFromParams(params);
-            // 演示质量优先：增加每关键帧候选广度，让点云/深度更完整。
-            mapper_options.max_seeds =
-                std::max<std::size_t>(mapper_options.max_seeds, 4000);
-            mapper_options.seed_spacing =
-                std::min(mapper_options.seed_spacing, 2);
+            if (parser.get<int>("dense") != 0) {
+                mapper_options.max_seeds =
+                    std::max<std::size_t>(mapper_options.max_seeds, 4000);
+                mapper_options.seed_spacing =
+                    std::min(mapper_options.seed_spacing, 2);
+            }
             system = std::make_unique<SlamSystem>(
                 std::move(frontend),
                 std::make_unique<SemiDenseMapper>(k, mapper_options),

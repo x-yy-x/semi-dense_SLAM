@@ -31,7 +31,10 @@ private:
     bool align(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*, bool);
     cv::Mat K_;
     Preprocessor processor_;
-    double huber_, lambda_, max_error_, min_inliers_, min_visible_;
+    // pixel_noise_ 是灰度观测噪声标准差；motion_weight_ 控制是否叠加 LSD-SLAM
+    // 的深度不确定度随运动放大项。
+    double huber_, lambda_, max_error_, min_inliers_, min_visible_, pixel_noise_;
+    bool motion_weight_ = false;
     int iterations_, min_points_;
 };
 

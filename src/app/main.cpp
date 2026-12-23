@@ -105,7 +105,8 @@ int main(int argc, char** argv) {
         "{display d | 1 | 是否显示窗口 }"
         "{viz_interval | 2 | 在线模式点云/深度渲染刷新间隔（帧） }"
         "{width w | 640 | 处理宽度，0 表示保持原尺寸 }"
-        "{loop l | 0 | 是否启用 ORB 回环后端 }");
+        "{loop l | 0 | 是否启用 ORB 回环后端 }"
+        "{dense | 0 | 是否提高种子密度（4000 个、间距 2 像素） }");
 
     if (parser.has("help")) {
         parser.printMessage();

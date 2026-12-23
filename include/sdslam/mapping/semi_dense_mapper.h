@@ -24,7 +24,7 @@ SemiDenseMapperOptions mapperOptionsFromParams(const MappingParams& params);
 
 struct MappingStats {
     std::size_t seeds = 0, matched = 0, fused = 0, converged = 0;
-    std::size_t search_rejected = 0, observation_rejected = 0;
+    std::size_t search_rejected = 0, observation_rejected = 0, reopened = 0;
     bool duplicate = false, insufficient_motion = false;
 };
 
@@ -77,7 +77,12 @@ public:
                         const Keyframe& reference) override;
 
 private:
-    struct Seed { int x, y; DepthFilter filter; std::size_t record_index = 0; };
+    struct Seed {
+        int x, y;
+        DepthFilter filter;
+        std::size_t record_index = 0;
+        int failed_observations = 0;
+    };
     void registerSeed(Seed& seed, std::uint64_t parent_record_id);
     void validateFrame(const Frame& frame, const Sim3& pose) const;
     void addSeeds();
