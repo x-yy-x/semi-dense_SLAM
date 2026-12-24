@@ -71,6 +71,15 @@ int main() {
               {{0, 0, -1}, {0, 0, 255}, 2}};
     const auto occlusion = renderPointCloud(points, k, Sim3{});
     CHECK(occlusion.at<cv::Vec3b>(8, 8) == cv::Vec3b(0, 255, 0));
+    // 深度感知点扩展时，近点必须遮住落入其 footprint 的远点颜色。
+    points = {{{0, 0, 2}, {0, 255, 0}, 0}, {{0.4, 0, 4}, {255, 0, 0}, 1}};
+    const auto splatted = renderPointCloud(points, k, Sim3{}, 1);
+    CHECK(splatted.at<cv::Vec3b>(8, 9) == cv::Vec3b(0, 255, 0));
+    bool radius_threw = false;
+    try { renderPointCloud(points, k, Sim3{}, 9); } catch (const std::invalid_argument&) { radius_threw = true; }
+    CHECK(radius_threw);
+    points = {{{0, 0, 4}, {255, 0, 0}, 0}, {{0, 0, 2}, {0, 255, 0}, 1},
+              {{0, 0, -1}, {0, 0, 255}, 2}};
     const auto path = std::filesystem::temp_directory_path() / "sdslam_test_viz.ply";
     writePly(path, points);
     std::ifstream input(path);

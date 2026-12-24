@@ -137,8 +137,9 @@ cv::Mat colorizeDepth(const DepthMap& depth, double min_depth, double max_depth)
 }
 
 cv::Mat renderPointCloud(const std::vector<CloudPoint>& points, const CameraIntrinsics& camera,
-                         const Sim3& view_to_world) {
+                         const Sim3& view_to_world, int point_radius) {
     if (!validCamera(camera) || !validPose(view_to_world)) throw std::invalid_argument("非法观察相机");
+    if (point_radius < 0 || point_radius > 8) throw std::invalid_argument("非法点云显示半径");
     cv::Mat image(camera.height, camera.width, CV_8UC3, cv::Scalar(0, 0, 0));
     cv::Mat zbuffer(camera.height, camera.width, CV_64F, cv::Scalar(std::numeric_limits<double>::infinity()));
     for (const auto& point : points) {
@@ -151,9 +152,16 @@ cv::Mat renderPointCloud(const std::vector<CloudPoint>& points, const CameraIntr
         if (!std::isfinite(u) || !std::isfinite(v) || u < 0 || v < 0 ||
             u > camera.width - 1 || v > camera.height - 1) continue;
         const int x = static_cast<int>(std::round(u)), y = static_cast<int>(std::round(v));
-        if (p.z() >= zbuffer.at<double>(y, x)) continue;
-        zbuffer.at<double>(y, x) = p.z();
-        image.at<cv::Vec3b>(y, x) = cv::Vec3b(point.rgb[2], point.rgb[1], point.rgb[0]);
+        for (int dy = -point_radius; dy <= point_radius; ++dy) {
+            for (int dx = -point_radius; dx <= point_radius; ++dx) {
+                if (dx * dx + dy * dy > point_radius * point_radius) continue;
+                const int px = x + dx, py = y + dy;
+                if (px < 0 || py < 0 || px >= camera.width || py >= camera.height ||
+                    p.z() >= zbuffer.at<double>(py, px)) continue;
+                zbuffer.at<double>(py, px) = p.z();
+                image.at<cv::Vec3b>(py, px) = cv::Vec3b(point.rgb[2], point.rgb[1], point.rgb[0]);
+            }
+        }
     }
     return image;
 }

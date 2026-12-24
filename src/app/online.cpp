@@ -74,13 +74,11 @@ cv::Mat renderDepthOverlay(const Frame& frame,
         return base;
     }
     try {
-        cv::Mat colored =
-            renderPointCloud(cloud, k, sim3FromSE3(pose, view_scale));
+        // 先在 z-buffer 中按最近表面绘制小点，再缩放到面板；普通膨胀会
+        // 把前后景颜色拖过遮挡边界，视觉上形成平行重影。
+        cv::Mat colored = renderPointCloud(
+            cloud, k, sim3FromSE3(pose, view_scale), 1);
         colored = fitPanel(colored, width, height);
-        // 半稠密点本身只有单像素，轻微膨胀让叠加后的彩色点更清晰。
-        const cv::Mat kernel =
-            cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
-        cv::dilate(colored, colored, kernel);
         cv::Mat gray;
         cv::cvtColor(colored, gray, cv::COLOR_BGR2GRAY);
         cv::Mat mask;
@@ -195,10 +193,8 @@ cv::Mat renderScene3D(const std::vector<CloudPoint>& cloud,
     // 先渲染点云（z-buffer），再叠加轨迹和相机视锥。
     if (!cloud.empty()) {
         try {
-            cv::Mat cloud_image = renderPointCloud(cloud, scene_k, view_to_world);
-            // 半稠密点稀疏时单像素几乎不可见，轻微膨胀增强可读性。
-            cv::dilate(cloud_image, cloud_image,
-                       cv::getStructuringElement(cv::MORPH_CROSS, cv::Size(3, 3)));
+            // 深度感知 splat 避免形态学膨胀把前景颜色拖到背景。
+            cv::Mat cloud_image = renderPointCloud(cloud, scene_k, view_to_world, 1);
             cv::Mat gray, mask;
             cv::cvtColor(cloud_image, gray, cv::COLOR_BGR2GRAY);
             cv::threshold(gray, mask, 0, 255, cv::THRESH_BINARY);
@@ -283,7 +279,7 @@ cv::Mat renderScene3D(const std::vector<CloudPoint>& cloud,
 cv::Mat dashboard(const Frame& frame, const cv::Mat& overlay, const cv::Mat& scene,
                   const SlamStats& stats, const char* state, int index, double fps,
                   size_t points, size_t converged, bool reference, bool base_ref,
-                  int color, int scene_color, bool filtered) {
+                  int color, int scene_color, bool filtered, bool current_only) {
     cv::Mat canvas(720,1280,CV_8UC3,cv::Scalar(20,15,11));
     const cv::Scalar white(245,242,233), muted(176,157,135), mint(191,237,67), gold(67,192,255);
     auto label = [&](int x,int y,const std::string& text,double size,cv::Scalar ink,int weight=1) {
@@ -317,12 +313,13 @@ cv::Mat dashboard(const Frame& frame, const cv::Mat& overlay, const cv::Mat& sce
     const char* modes[] = {"INV DEPTH","DEPTH","GRAY","WORLD Z"};
     label(18,396,std::string("02   ")+modes[color]+(reference?"   REF":"   MAP")+
           (base_ref?" / KEYFRAME":" / CURRENT"),0.46,white);
-    label(402,85,std::string("03   RECONSTRUCTION   /   ")+modes[scene_color],0.49,white);
+    label(402,85,std::string("03   RECONSTRUCTION   /   ")+modes[scene_color]+
+          (current_only?"   REF":"   MAP"),0.49,white);
     label(938,85,"CAMERA",0.45,gold);
     label(1036,85,"TRAJECTORY",0.45,mint);
     label(1168,85,"ORIGIN",0.45,white);
     cv::circle(canvas,{1154,80},4,cv::Scalar(0,255,255),-1);
-    label(18,708,"WASD  rotate      IJKL  pan      Z/X  zoom      R  reset      C/V  colors      M/B  depth source / base      F  filter      G  frustums      P  save      Q  exit",0.44,muted);
+    label(18,708,"WASD rotate  IJKL pan  Z/X zoom  R reset  C/V color  H map/ref  M/B depth/base  F filter  G views  P save  Q exit",0.44,muted);
     return canvas;
 }
 
@@ -406,7 +403,9 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
     size_t frozen_keys = 0, frozen_points = 0;
     double pan_x = 0, pan_y = 0;
     bool filtered = true;
+    bool current_cloud_only = parser.get<int>("viz_reference") != 0;
     std::vector<CloudPoint> cloud;
+    std::vector<CloudPoint> reference_cloud;
     std::vector<CloudPoint> overlay_cloud;
     double view_yaw = -1.13;
     double view_pitch = 0.30;
@@ -479,6 +478,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                 std::move(mapping),
                 std::move(backend));
             cloud.clear();
+            reference_cloud.clear();
             overlay_cloud.clear();
             cloud_points = 0;
             force_cloud_refresh = true;
@@ -534,23 +534,29 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                 const auto keys = system->map().keyframes();
                 auto scene_opts = colorOptionsForMode(scene_color_mode_index);
                 scene_opts.require_neighbor = filtered;
+                const auto color_scene_points = [&](std::vector<CloudPoint>* batch) {
+                    if (scene_color_mode_index != 3) return;
+                    // 同一世界 Z 用相同色相；明度来自该点的真实灰度。
+                    static const cv::Mat palette = [] {
+                        cv::Mat ramp(1,256,CV_8U), lut;
+                        for (int j=0; j<256; ++j) ramp.at<uchar>(0,j)=uchar(j);
+                        cv::applyColorMap(ramp,lut,cv::COLORMAP_TURBO);
+                        return lut;
+                    }();
+                    for (auto& pt : *batch) {
+                        const auto bgr = palette.at<cv::Vec3b>(0,cv::saturate_cast<uchar>(
+                            std::clamp(171.0 - 190.0*(pt.world.z()-0.65), 42.0, 190.0)));
+                        const double intensity = 0.47 + 0.61*pt.rgb[0]/255.0;
+                        pt.rgb = cv::Vec3b(bgr[2],bgr[1],bgr[0]) * intensity;
+                    }
+                };
+                reference_cloud = active_ref
+                    ? extractPointCloud({active_ref}, k, 0.25, scene_opts)
+                    : std::vector<CloudPoint>{};
+                color_scene_points(&reference_cloud);
                 for (size_t j = frozen_keys; j < keys.size(); ++j) {
                     auto batch = extractPointCloud({keys[j]}, k, 0.25, scene_opts);
-                    if (scene_color_mode_index == 3) {
-                        // 同一世界 Z 用相同色相；明度来自该点的真实灰度。
-                        static const cv::Mat palette = [] {
-                            cv::Mat ramp(1,256,CV_8U), lut;
-                            for (int j=0; j<256; ++j) ramp.at<uchar>(0,j)=uchar(j);
-                            cv::applyColorMap(ramp,lut,cv::COLORMAP_TURBO);
-                            return lut;
-                        }();
-                        for (auto& pt : batch) {
-                            const auto bgr = palette.at<cv::Vec3b>(0,cv::saturate_cast<uchar>(
-                                std::clamp(171.0 - 190.0*(pt.world.z()-0.65), 42.0, 190.0)));
-                            const double intensity = 0.47 + 0.61*pt.rgb[0]/255.0;
-                            pt.rgb = cv::Vec3b(bgr[2],bgr[1],bgr[0]) * intensity;
-                        }
-                    }
+                    color_scene_points(&batch);
                     cloud.insert(cloud.end(),batch.begin(),batch.end());
                     if (j + 1 < keys.size()) {
                         frozen_keys = j+1;
@@ -584,14 +590,15 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                     frame, overlay_cloud, k, pose, active_ref->scale, overlay_enabled,
                     panel_w, panel_h);
             }
+            const auto& scene_cloud = current_cloud_only ? reference_cloud : cloud;
             const cv::Mat scene_panel = renderScene3D(
-                cloud, *system, k, pose, view_yaw, view_pitch, view_zoom,
+                scene_cloud, *system, k, pose, view_yaw, view_pitch, view_zoom,
                 pan_x, pan_y, show_frustums, 860,588);
             const double elapsed = seconds();
             const cv::Mat canvas = dashboard(frame,overlay_panel,scene_panel,
-                slam_stats,state,i,elapsed>0 ? (i+1)/elapsed : 0.0,cloud_points,
+                slam_stats,state,i,elapsed>0 ? (i+1)/elapsed : 0.0,scene_cloud.size(),
                 converged,overlay_use_reference,use_ref_base,color_mode_index,
-                scene_color_mode_index,filtered);
+                scene_color_mode_index,filtered,current_cloud_only);
             last_canvas = canvas;
             last_overlay = overlay_panel;
             last_scene = scene_panel;
@@ -632,6 +639,9 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
                 pan_x += 0.05;
             } else if (key == 'f' || key == 'F') {
                 filtered = !filtered;
+                force_cloud_refresh = true;
+            } else if (key == 'h' || key == 'H') {
+                current_cloud_only = !current_cloud_only;
                 force_cloud_refresh = true;
             } else if (key == 'c' || key == 'C') {
                 color_mode_index = (color_mode_index + 1) % 3;

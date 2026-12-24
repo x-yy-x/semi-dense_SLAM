@@ -37,7 +37,8 @@ cv::Mat colorizeDepth(const DepthMap& depth, double min_depth, double max_depth)
 
 // 软件 z-buffer 透视渲染。view_to_world 同样是世界<-观察相机。
 cv::Mat renderPointCloud(const std::vector<CloudPoint>& points,
-                         const CameraIntrinsics& view_camera, const Sim3& view_to_world);
+                         const CameraIntrinsics& view_camera, const Sim3& view_to_world,
+                         int point_radius = 0);
 // 自动缩放的世界 X-Z 轨迹俯视图，每次读取当前关键帧位姿。
 cv::Mat renderTrajectory(const std::vector<KeyframePtr>& keyframes, int width = 640, int height = 480);
 

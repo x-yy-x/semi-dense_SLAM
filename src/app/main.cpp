@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
         "{max_frames m | 0 | 最大帧数，0 表示不限 }"
         "{display d | 1 | 是否显示窗口 }"
         "{viz_interval | 2 | 在线模式点云/深度渲染刷新间隔（帧） }"
+        "{viz_reference | 0 | 三维视图只显示当前参考关键帧点云 }"
         "{width w | 640 | 处理宽度，0 表示保持原尺寸 }"
         "{loop l | 0 | 是否启用 ORB 回环后端 }"
         "{start_frame | 0 | 文件源跳过的帧数，随后冷启动 }"
