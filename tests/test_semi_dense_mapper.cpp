@@ -142,6 +142,65 @@ int main() {
     CHECK(!filter.reanchor(-1, 0.01));
     DepthObservation obs; obs.status = DepthObservationStatus::kSuccess; obs.rho = 0.125; obs.sigma = 0.01;
     CHECK(filter.update(obs, 30).status == DepthFilterUpdateStatus::kDuplicateOrOutOfOrder);
+    // 每个有纹理的 32x32 区域均应得到种子；反查只能融合通过双向检查的观测。
+    auto checked_options = options;
+    checked_options.balance_tiles = checked_options.reverse_check = true;
+    SemiDenseMapper checked(scene.camera,checked_options);
+    Frame input; input.gray = scene.render(0);
+    auto host = checked.initialize(input,Sim3{});
+    for (int y=0; y<160; y+=32) for (int x=0; x<240; x+=32) {
+        const cv::Rect tile(x,y,std::min(32,240-x),32);
+        CHECK(cv::countNonZero(host->depth.valid(tile)) >= 1);
+    }
+    for (int i=1; i<=20; ++i) {
+        Sim3 next; next.translation.x()=0.04*i;
+        input.timestamp=i;
+        input.gray=scene.render(next.translation.x());
+        checked.update(input,next);
+    }
+    CHECK(checked.stats().converged >= 150);
+    size_t good = 0;
+    for (const auto& r : checked.seedRecords())
+        if (r.valid==1 && std::abs(1/r.rho-scene.depth)<0.05*scene.depth) ++good;
+    CHECK(good >= 0.95*checked.stats().converged);
     std::cout << "test_semi_dense_mapper passed\n";
+
+    // 逐 seed 并行只改变调度：串行与 4 线程应产生完全相同的记录、统计与深度图。
+    {
+        auto serial_options = options;
+        serial_options.worker_threads = 1;
+        auto parallel_options = options;
+        parallel_options.worker_threads = 4;
+        SemiDenseMapper serial(scene.camera, serial_options);
+        SemiDenseMapper parallel(scene.camera, parallel_options);
+        Frame pframe; Sim3 ppose; pframe.timestamp = 1; pframe.gray = scene.render(0);
+        serial.initialize(pframe, ppose); parallel.initialize(pframe, ppose);
+        for (int i = 1; i <= 20; ++i) {
+            ppose.translation.x() = 0.04 * i;
+            pframe.gray = scene.render(ppose.translation.x());
+            pframe.timestamp = 2 + i;
+            serial.update(pframe, ppose);
+            parallel.update(pframe, ppose);
+        }
+        const auto a = serial.seedStatistics(), b = parallel.seedStatistics();
+        CHECK(a.searched_records == b.searched_records && a.match_events == b.match_events &&
+              a.fusion_events == b.fusion_events && a.converged_records == b.converged_records);
+        CHECK(serial.seedRecords().size() == parallel.seedRecords().size());
+        for (std::size_t i = 0; i < serial.seedRecords().size(); ++i) {
+            const auto& x = serial.seedRecords()[i]; const auto& y = parallel.seedRecords()[i];
+            CHECK(x.record_id == y.record_id && x.seed_id == y.seed_id &&
+                  x.parent_record_id == y.parent_record_id && x.keyframe_index == y.keyframe_index &&
+                  x.x == y.x && x.y == y.y && x.search_attempts == y.search_attempts &&
+                  x.successful_matches == y.successful_matches &&
+                  x.fused_observations == y.fused_observations && x.valid == y.valid &&
+                  x.rho == y.rho && x.sigma == y.sigma);
+        }
+        CHECK(cv::norm(serial.reference()->depth.rho, parallel.reference()->depth.rho, cv::NORM_INF) == 0);
+        CHECK(cv::norm(serial.reference()->depth.sigma, parallel.reference()->depth.sigma, cv::NORM_INF) == 0);
+        CHECK(serial.stats().matched == parallel.stats().matched &&
+              serial.stats().fused == parallel.stats().fused);
+        CHECK(a.fusion_events > 0);  // 确认并行路径确实做了实际搜索/融合，而不是空跑。
+        std::cout << "parallel == serial: matched=" << a.match_events << ", fused=" << a.fusion_events << "\n";
+    }
     return 0;
 }

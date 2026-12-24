@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
         "{path p | | TUM 目录、视频文件或推流地址 }"
         "{usb | 0 | USB 摄像头索引 }"
         "{camera c | config/camera_phone.yaml | 相机参数文件 }"
-        "{online | 0 | 顺序建图和深度反馈，无窗口 }"
+        "{online | 0 | 顺序建图和深度反馈 }"
         "{mapping_config | | 建图参数文件；空时在线模式用 config/mapping_online.yaml，普通模式用 config/mapping.yaml }"
         "{frontend | config/frontend.yaml | 前端参数文件 }"
         "{app_config | config/app.yaml | 运行参数文件 }"
@@ -106,6 +106,12 @@ int main(int argc, char** argv) {
         "{viz_interval | 2 | 在线模式点云/深度渲染刷新间隔（帧） }"
         "{width w | 640 | 处理宽度，0 表示保持原尺寸 }"
         "{loop l | 0 | 是否启用 ORB 回环后端 }"
+        "{start_frame | 0 | 文件源跳过的帧数，随后冷启动 }"
+        "{seeds | 0 | 在线种子上限，0 沿用默认值或 dense }"
+        "{balanced | 0 | 按 32 像素网格均衡种子 }"
+        "{reverse | 0 | 未收敛种子双向极线检查 }"
+        "{pace | 0 | 依照 TUM 采集时间戳限制播放进度 }"
+        "{record | 0 | 保存渲染帧和墙钟时间戳 }"
         "{dense | 0 | 是否提高种子密度（4000 个、间距 2 像素） }");
 
     if (parser.has("help")) {
@@ -132,6 +138,17 @@ int main(int argc, char** argv) {
     }
 
     sdslam::Frame first_frame;
+    const int skip = parser.get<int>("start_frame");
+    if (skip < 0 || (skip && source.type != "tum" && source.type != "video")) {
+        std::cerr << "start_frame 仅适用于文件源且不能为负数\n";
+        return 1;
+    }
+    for (int i = 0; i < skip; ++i) {
+        if (!video.read(&first_frame)) {
+            std::cerr << "跳过帧数超过文件长度\n";
+            return 1;
+        }
+    }
     if (!video.read(&first_frame)) {
         std::cerr << "读取首帧失败\n";
         return 1;

@@ -23,6 +23,24 @@ int main() {
     CHECK((points.front().world - Eigen::Vector3d(1, 2, 9)).norm() < 1e-12);
     const auto rendered = renderPointCloud(points, k, sim3FromSE3(kf->T_wc, kf->scale));
     CHECK(rendered.at<cv::Vec3b>(8, 8) == cv::Vec3b(128, 128, 128));
+    // 旋转、平移、非单位尺度同时存在，当前相机反投影后应回到原像素。
+    kf->T_wc.linear() = Eigen::AngleAxisd(0.4, Eigen::Vector3d::UnitY()).toRotationMatrix();
+    CloudColorOptions filtered;
+    filtered.require_neighbor = true;
+    CHECK(extractPointCloud({kf}, k, 0.25, filtered).empty());
+    d.valid.at<uchar>(8,9) = 1;
+    auto pair = extractPointCloud({kf}, k, 0.25, filtered);
+    CHECK(pair.size() == 2);
+    const Sim3 host = sim3FromSE3(kf->T_wc, kf->scale);
+    auto view = host;
+    view.scale = 1.5;
+    view.translation += host.rotation * Eigen::Vector3d(0.6,0,0);
+    const auto projected = renderPointCloud(pair, k, view);
+    CHECK(projected.at<cv::Vec3b>(8,7)[0] == 128);
+    CHECK(projected.at<cv::Vec3b>(8,8)[0] == 128);
+    CHECK((relativeSim3(host,view).transform(Eigen::Vector3d(0,0,2)) - Eigen::Vector3d(-0.4,0,4)).norm() < 1e-10);
+    d.valid.at<uchar>(8,9) = 2;
+    kf->T_wc.linear().setIdentity();
     const auto color = colorizeDepth(d, 0.1, 10);
     CHECK(color.at<cv::Vec3b>(0, 0) == cv::Vec3b(0, 0, 0));
     CHECK(color.at<cv::Vec3b>(8, 9) == cv::Vec3b(80, 80, 80));

@@ -220,6 +220,34 @@ public:
     int optimize_calls = 0;
 };
 
+class MovingTracker : public sdslam::MockTracker {
+public:
+    bool track(const sdslam::Frame& frame, const sdslam::Keyframe&,
+               const sdslam::SE3&, sdslam::SE3* pose, sdslam::TrackStats*) override {
+        *pose = sdslam::SE3::Identity();
+        pose->translation().x() = frame.timestamp;
+        return true;
+    }
+};
+
+class ScaledLoop : public FakeBackend {
+public:
+    sdslam::KeyframePtr first;
+    void addKeyframe(const sdslam::KeyframePtr& key) override {
+        if (!first) first = key;
+    }
+    void optimize() override {
+        first->scale = 2;
+        first->T_wc.linear() = Eigen::AngleAxisd(0.5 * CV_PI, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+        first->T_wc.translation().x() = 3;
+    }
+    std::optional<sdslam::BAStats> globalBundleAdjustment() override {
+        sdslam::BAStats result;
+        result.applied = false;
+        return result;
+    }
+};
+
 }  // namespace
 
 int main() {
@@ -287,6 +315,15 @@ int main() {
     CHECK(loop_stats.ba_runs == 3);
     CHECK(fake_backend_ptr->optimize_calls == 3);
     CHECK(std::abs(loop_stats.last_ba.final_cost - 1.0) < 1e-9);
+
+    // 普通帧相对参考关键帧走 1，回环后应先放大为 2，再转向 Y 并平移。
+    sdslam::SlamSystem scaled(std::make_unique<MovingTracker>(),
+        std::make_unique<sdslam::MockMapper>(2), std::make_unique<ScaledLoop>());
+    for (int i = 0; i < 3; ++i) CHECK(scaled.processFrame(makeFrame(i)));
+    CHECK(scaled.stats().loops == 1 && scaled.stats().ba_runs == 0);
+    CHECK(scaled.trajectory()[1].second.translation().isApprox(Eigen::Vector3d(3,2,0)));
+    CHECK(scaled.trajectory()[1].second.linear().col(0).isApprox(Eigen::Vector3d::UnitY()));
+    CHECK(scaled.trajectory()[2].second.translation().isApprox(Eigen::Vector3d(2,0,0)));
 
     // 首帧初始化钩子：Mapper::initialize 只调用一次。
     auto recording_mapper = std::make_unique<RecordingMapper>();

@@ -143,7 +143,7 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
     if (!pose || frame.gray.empty() || ref.pyramid.empty() || ref.pyramid[0].size() != size ||
         depth.rho.size() != size || depth.valid.size() != size ||
         depth.rho.type() != CV_32F || depth.valid.type() != CV_8U) return false;
-    auto reference = processor_.process(ref.pyramid[0], K_);
+    auto reference = processor_.process(ref.pyramid[0], K_, mapped ? 0 : 1);
     if (mapped) {
         cv::findNonZero(depth.valid == 1, reference.pixels[0]);
     }

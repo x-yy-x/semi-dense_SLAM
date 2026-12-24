@@ -233,7 +233,8 @@ std::optional<BAStats> runEigenBA(BAProblem* problem,
                     projectPoint(poses[observation.keyframe], point - delta,
                                  intrinsics, &minus)) {
                     jacobian_point.col(k) =
-                        (plus - minus) / (2.0 * kStep);
+                        // 差分变量为已缩放的点；未知量仍在宿主的归一化世界系。
+                        observation.point_scale * (plus - minus) / (2.0 * kStep);
                 }
             }
 

@@ -18,11 +18,17 @@ struct SemiDenseMapperOptions {
     DepthFilterOptions filter;
     KeyframePolicyOptions policy;
     KeyframeCreationOptions creation;
+    // 逐 seed 极线搜索的并行线程数：0 = 自动（默认最多 8 个，可用 SDSLAM_MAPPING_THREADS 覆盖），
+    // 1 = 串行。每个 seed 的结果与线程数无关，线程只改变调度。
+    int worker_threads = 0;
+    bool balance_tiles = false;  // 优先填补缺少种子的图像区域。
+    bool reverse_check = false;  // 对未收敛种子核查反向匹配。
 };
 
 SemiDenseMapperOptions mapperOptionsFromParams(const MappingParams& params);
 
 struct MappingStats {
+    double search_ms = 0, filter_ms = 0, propagation_ms = 0; // 单帧墙钟耗时
     std::size_t seeds = 0, matched = 0, fused = 0, converged = 0;
     std::size_t search_rejected = 0, observation_rejected = 0, reopened = 0;
     bool duplicate = false, insufficient_motion = false;

@@ -62,6 +62,21 @@ std::vector<CloudPoint> extractPointCloud(const std::vector<KeyframePtr>& keyfra
             if (kf->depth.valid.at<unsigned char>(y, x) != 1) continue;
             const double rho = kf->depth.rho.at<float>(y, x), sigma = kf->depth.sigma.at<float>(y, x);
             if (!std::isfinite(rho) || rho <= 0 || !std::isfinite(sigma) || sigma <= 0 || sigma / rho > max_relative_sigma) continue;
+            if (color.require_neighbor) {
+                bool supported = false;
+                constexpr int radius = 6;
+                for (int v = std::max(0,y-radius); !supported && v <= std::min(camera.height-1,y+radius); ++v) {
+                    for (int u = std::max(0,x-radius); u <= std::min(camera.width-1,x+radius); ++u) {
+                        if ((x == u && y == v) || kf->depth.valid.at<uchar>(v,u) != 1) continue;
+                        const double other = kf->depth.rho.at<float>(v,u);
+                        if (std::abs(rho-other) <= 0.08 * rho) {
+                            supported = true;
+                            break;
+                        }
+                    }
+                }
+                if (!supported) continue;
+            }
             const Eigen::Vector3d local((x - camera.cx) / camera.fx / rho,
                                          (y - camera.cy) / camera.fy / rho, 1.0 / rho);
             const Eigen::Vector3d world = kf->transformToWorld(local);

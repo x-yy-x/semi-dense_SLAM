@@ -92,6 +92,41 @@ bool normalizedPatch(const cv::Mat& image, const Eigen::Vector2d& center,
     return true;
 }
 
+// 单趟计算候选 patch 的 ZNCC。参考向量已是零均值单位向量，因此不需要构造、
+// 去均值、归一化候选向量；sum/sum²/dot 一次遍历同时累加，逐行预计算双线性权重
+// 与整数像素下标，避免每个采样点重复 floor 和边界判断。与 normalizedPatch+dot
+// 数值等价（阈值与 clamp 均保持一致），仅是同一搜索的更快实现。
+double znccWithReference(const cv::Mat& image, const Eigen::Vector2d& center, int radius,
+                         double min_stddev, const std::vector<double>& reference,
+                         double reference_sum) {
+    const int ix0 = static_cast<int>(std::floor(center.x()));
+    const int iy0 = static_cast<int>(std::floor(center.y()));
+    const double fx = center.x() - ix0;
+    const double fy = center.y() - iy0;
+    double sum = 0.0, sum_sq = 0.0, dot = 0.0;
+    std::size_t k = 0;
+    for (int dy = -radius; dy <= radius; ++dy) {
+        const auto* top = image.ptr<unsigned char>(iy0 + dy);
+        const auto* bottom = image.ptr<unsigned char>(iy0 + dy + 1);
+        for (int dx = -radius; dx <= radius; ++dx) {
+            const int ix = ix0 + dx;
+            const double up = top[ix] + fx * (top[ix + 1] - top[ix]);
+            const double down = bottom[ix] + fx * (bottom[ix + 1] - bottom[ix]);
+            const double value = up + fy * (down - up);
+            sum += value;
+            sum_sq += value * value;
+            dot += reference[k] * value;
+            ++k;
+        }
+    }
+    const double count = static_cast<double>((2 * radius + 1) * (2 * radius + 1));
+    const double centered = sum_sq - sum * sum / count;
+    if (centered < min_stddev * min_stddev * count) return -2.0;
+    const double mean = sum / count;
+    const double correlation = (dot - mean * reference_sum) / std::sqrt(centered);
+    return std::clamp(correlation, -1.0, 1.0);
+}
+
 // 沿极线的纹理变化决定深度可观测性；仅总梯度大仍可能存在孔径问题。
 double directionalGradient(const cv::Mat& image, const Eigen::Vector2d& center,
                            const Eigen::Vector2d& direction, int radius) {
@@ -191,14 +226,12 @@ EpipolarSearchResult searchEpipolar(
     const int count = static_cast<int>(intervals) + 1;
     const double step = length / (count - 1);
     const Eigen::Vector2d direction = (end - start) / length;
-    std::vector<double> current_patch;
+    double reference_sum = 0.0;
+    for (double value : reference_patch) reference_sum += value;
     const auto score = [&](const Eigen::Vector2d& pixel) {
-        if (!normalizedPatch(image_current, pixel, radius, options.min_patch_stddev, &current_patch)) {
-            return -2.0;
-        }
-        double correlation = 0.0;
-        for (size_t i = 0; i < reference_patch.size(); ++i) correlation += reference_patch[i] * current_patch[i];
-        return std::clamp(correlation, -1.0, 1.0);
+        if (!insidePatch(image_current, pixel, radius)) return -2.0;
+        return znccWithReference(image_current, pixel, radius, options.min_patch_stddev,
+                                 reference_patch, reference_sum);
     };
     std::vector<double> scores(count);
     int best = 0;

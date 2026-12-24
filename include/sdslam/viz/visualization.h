@@ -19,6 +19,8 @@ struct CloudColorOptions {
     double min_depth = 0.2, max_depth = 20.0;
     // 逆深度颜色使用局部 rho，适合与原图叠加显示。
     double min_inverse_depth = 0.05, max_inverse_depth = 5.0;
+    // 仅展示使用。要求同一关键帧附近有另一收敛点支持，默认关闭以保留原始 PLY。
+    bool require_neighbor = false;
 };
 
 // 只提取 valid=1；每次调用读取最新位姿并使用 transformToWorld。

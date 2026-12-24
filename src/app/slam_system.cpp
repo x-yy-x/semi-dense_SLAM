@@ -1,6 +1,7 @@
 #include "sdslam/app/slam_system.h"
 
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -29,10 +30,26 @@ KeyframePtr SlamSystem::makeInitialKeyframe(const Frame& frame) const {
     return keyframe;
 }
 
+void SlamSystem::appendPose(double timestamp, const SE3& pose) {
+    const auto ref = map_.reference();
+    SE3 local = ref->T_wc.inverse() * pose;
+    local.translation() /= ref->scale;
+    anchors_.push_back({ref, local});
+    trajectory_.emplace_back(timestamp, pose);
+}
+
 bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
                               TrackStats* stats) {
     std::lock_guard<std::mutex> lock(mutex_);
     ++frames_;
+    timing_ = {};
+    auto tick = std::chrono::steady_clock::now();
+    auto elapsed = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        double ms = std::chrono::duration<double, std::milli>(now-tick).count();
+        tick = now;
+        return ms;
+    };
 
     if (!map_.reference()) {
         // 首帧交给 Mapper 初始化；默认实现会生成常数深度关键帧，
@@ -47,8 +64,10 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
         }
         map_.addKeyframe(keyframe);
         map_.setReference(keyframe);
+        timing_.mapping_ms = elapsed();
         backend_->addKeyframe(keyframe);
-        trajectory_.emplace_back(frame.timestamp, SE3::Identity());
+        timing_.backend_ms = elapsed();
+        appendPose(frame.timestamp, SE3::Identity());
         state_ = TrackingState::kTracking;
         if (pose) {
             *pose = SE3::Identity();
@@ -84,10 +103,11 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
         *stats = track_stats;
     }
 
+    timing_.track_ms = elapsed();
     if (!success) {
         ++lost_;
         state_ = TrackingState::kLost;
-        trajectory_.emplace_back(frame.timestamp, last_pose_);
+        appendPose(frame.timestamp, last_pose_);
         if (pose) {
             *pose = last_pose_;
         }
@@ -103,15 +123,17 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
         reference->scale > 1e-9 ? reference->scale : 1.0;
     const Sim3 tracked_sim3 = sim3FromSE3(tracked_pose, reference_scale);
     mapper_->update(frame, tracked_sim3);
-    if (auto keyframe = mapper_->process(frame, tracked_sim3, *reference)) {
+    auto keyframe = mapper_->process(frame, tracked_sim3, *reference);
+    timing_.mapping_ms = elapsed();
+    if (keyframe) {
         map_.addKeyframe(keyframe);
         map_.setReference(keyframe);
         backend_->addKeyframe(keyframe);
         if (backend_->detectLoop(*keyframe)) {
             backend_->optimize();
             ++loops_;
-            // 回环后离线做一次地标级全局 BA；未安装 Ceres 时返回空。
-            if (auto ba = backend_->globalBundleAdjustment()) {
+            // 只计入通过几何一致性检查并实际写回的 BA。
+            if (auto ba = backend_->globalBundleAdjustment(); ba && ba->applied) {
                 last_ba_ = *ba;
                 ++ba_runs_;
             }
@@ -120,19 +142,18 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
             last_pose_ = tracked_pose;
             previous_pose_ = last_pose_;
 
-            // 已输出的历史轨迹按关键帧位姿同步修正，避免演示时轨迹只改一半。
-            const auto map_keyframes = map_.keyframes();
-            for (const auto& map_keyframe : map_keyframes) {
-                for (auto& item : trajectory_) {
-                    if (std::abs(item.first - map_keyframe->timestamp) < 1e-9) {
-                        item.second = map_keyframe->T_wc;
-                    }
-                }
+            // 不能只替换关键帧时间戳，它们之间的普通帧和 LOST 占位也属于同一局部系。
+            for (size_t i = 0; i < anchors_.size(); ++i) {
+                const auto& anchor = anchors_[i];
+                auto& corrected = trajectory_[i].second;
+                corrected.linear() = anchor.key->T_wc.linear() * anchor.local.linear();
+                corrected.translation() = anchor.key->transformToWorld(anchor.local.translation());
             }
         }
+        timing_.backend_ms = elapsed();
     }
 
-    trajectory_.emplace_back(frame.timestamp, tracked_pose);
+    appendPose(frame.timestamp, tracked_pose);
     if (pose) {
         *pose = tracked_pose;
     }
@@ -163,6 +184,7 @@ void SlamSystem::saveTrajectory(const std::string& path) const {
 SlamStats SlamSystem::stats() const {
     std::lock_guard<std::mutex> lock(mutex_);
     SlamStats result;
+    result.timing = timing_;
     result.frames = frames_;
     result.keyframes = static_cast<int>(map_.size());
     result.loops = loops_;

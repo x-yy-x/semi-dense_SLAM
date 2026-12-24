@@ -22,6 +22,7 @@ struct BAStats {
     int observations = 0;
     double initial_cost = 0.0;
     double final_cost = 0.0;
+    bool applied = true;  // 轨迹与半稠密地图允许写回此次 BA 的位姿。
 };
 
 // 后端接口：地点识别 + Sim(3) 位姿图 + 全局 BA。实现者只依赖 core 的类型，

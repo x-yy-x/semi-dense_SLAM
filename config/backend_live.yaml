@@ -1,0 +1,14 @@
+%YAML:1.0
+---
+# 实时预览仍做 ORB 回环与 Sim3 图优化。Eigen 全局 BA 同步阻塞，保留在 backend.yaml。
+orb_features: 500
+ratio: 0.70
+min_matches: 40
+min_inliers: 25
+min_gap: 20
+min_3d_pairs: 25
+ransac_threshold: 0.03
+huber_delta: 1.0
+max_iterations: 20
+enable_global_ba: 0
+max_ba_points_per_keyframe: 300

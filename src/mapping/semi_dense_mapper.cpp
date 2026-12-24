@@ -2,12 +2,56 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
+#include <thread>
+#include <future>
+#include <chrono>
 #include <unordered_set>
+#include <vector>
 #include <opencv2/imgproc.hpp>
 #include "geometry_validation.h"
 
 namespace sdslam {
+
+namespace {
+
+// 逐 seed 的极线搜索彼此独立，是建图的主要耗时（性能剖析中约占 mapping 时间的 94%）。
+// 默认用最多 8 个线程并行处理（worker_threads=0），可用 SDSLAM_MAPPING_THREADS 覆盖。
+// 每个线程只写分配给自己的观测，线程结束后再统一融合。
+int positiveEnvInt(const char* name) {
+#ifdef _MSC_VER
+    char* raw = nullptr;
+    std::size_t size = 0;
+    const bool found = _dupenv_s(&raw, &size, name) == 0 && raw != nullptr;
+    const int parsed = found ? [&]() {
+        char* end = nullptr;
+        const long value = std::strtol(raw, &end, 10);
+        return end != raw && value > 0 ? static_cast<int>(std::min<long>(value, 64)) : 0;
+    }() : 0;
+    std::free(raw);
+    return parsed;
+#else
+    const char* raw = std::getenv(name);
+    if (!raw) return 0;
+    char* end = nullptr;
+    const long value = std::strtol(raw, &end, 10);
+    return end != raw && value > 0 ? static_cast<int>(std::min<long>(value, 64)) : 0;
+#endif
+}
+
+int mappingThreadCount(int requested) {
+    if (requested > 0) return std::min(requested, 64);
+    static const int configured = []() {
+        const int from_env = positiveEnvInt("SDSLAM_MAPPING_THREADS");
+        if (from_env > 0) return from_env;
+        const unsigned hardware = std::thread::hardware_concurrency();
+        return static_cast<int>(std::min<unsigned>(hardware ? hardware : 1u, 8u));
+    }();
+    return configured;
+}
+
+}  // namespace
 
 SemiDenseMapperOptions mapperOptionsFromParams(const MappingParams& params) {
     SemiDenseMapperOptions o;
@@ -150,6 +194,18 @@ void SemiDenseMapper::addSeeds() {
     std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         return a.score > b.score;
     });
+    if (options_.balance_tiles) {
+        // 将每个大网格内的候选按梯度降序编号，已传播种子先占配额。
+        // 稳定排序让同一轮优先保留强梯度，空白网格的额度可被其它区域利用。
+        const int cols = (gray.cols + 31) / 32;
+        std::vector<int> load(cols * ((gray.rows+31)/32));
+        const auto cell = [cols](int x, int y) { return (y/32)*cols+x/32; };
+        for (const auto& seed : seeds_) ++load[cell(seed.x,seed.y)];
+        for (auto& c : candidates) c.score = load[cell(c.x,c.y)]++;
+        std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+            return a.score < b.score;
+        });
+    }
     for (const auto& c : candidates) {
         if (seeds_.size() >= options_.max_seeds) break;
         DepthFilter filter(options_.filter);
@@ -210,17 +266,60 @@ void SemiDenseMapper::updateDepth(const Frame& frame, const Sim3& pose) {
         publish();
         return;
     }
-    for (auto& seed : seeds_) {
+    // 只把只读几何与匹配分给工作线程，串行提交观测，避免计数器和滤波器竞争。
+    using Clock = std::chrono::steady_clock;
+    const auto begin = Clock::now();
+    struct Measurement {
+        EpipolarSearchStatus status;
+        DepthObservation observation;
+    };
+    std::vector<Measurement> measurements(seeds_.size());
+    const int workers = seeds_.size() < 128 ? 1 : mappingThreadCount(options_.worker_threads);
+    const auto search = [&](int worker) {
+        // 交错分配，避免宽先验种子集中到同一个线程。
+        for (size_t i = worker; i < seeds_.size(); i += workers) {
+            const auto& seed = seeds_[i];
+            const auto state = seed.filter.state();
+            if (!state.valid) continue;
+            double lower = options_.filter.rho_min, upper = options_.filter.rho_max;
+            if (state.valid == 1) {
+                // 保留搜索宽度以估计唯一性；过窄区间会退化为“自证”匹配。
+                const double radius = std::max(3.0 * state.sigma, 0.05);
+                lower = std::max(lower, state.rho - radius);
+                upper = std::min(upper, state.rho + radius);
+            }
+            const Eigen::Vector2d pixel(seed.x, seed.y);
+            const auto match = searchEpipolar(reference_->pyramid.front(), frame.gray, pixel,
+                                              camera_, camera_, relative, lower, upper, options_.search);
+            measurements[i].status = match.status;
+            if (match.status == EpipolarSearchStatus::kSuccess) {
+                if (options_.reverse_check && state.valid == 2) {
+                    const auto back = searchEpipolar(frame.gray, reference_->pyramid.front(),
+                        match.pixel_current, camera_, camera_, relative.inverse(),
+                        options_.filter.rho_min, options_.filter.rho_max, options_.search);
+                    if (back.status != EpipolarSearchStatus::kSuccess ||
+                        (back.pixel_current - pixel).norm() > 1.0) {
+                        measurements[i].status = EpipolarSearchStatus::kAmbiguousMatch;
+                        continue;
+                    }
+                }
+                measurements[i].observation = estimateDepthObservation(
+                    pixel, match.pixel_current, camera_, camera_, relative, options_.observation);
+            }
+        }
+    };
+    std::vector<std::future<void>> tasks;
+    for (int w = 1; w < workers; ++w)
+        tasks.push_back(std::async(std::launch::async, search, w));
+    search(0);
+    for (auto& task : tasks) task.get();
+    const auto searched = Clock::now();
+    stats_.search_ms = std::chrono::duration<double, std::milli>(searched-begin).count();
+    for (size_t i = 0; i < seeds_.size(); ++i) {
+        auto& seed = seeds_[i];
         const auto state = seed.filter.state();
         if (!state.valid) continue;
-        double lower = options_.filter.rho_min, upper = options_.filter.rho_max;
-        if (state.valid == 1) {
-            // 保留搜索宽度以估计唯一性；过窄区间会退化为“自证”匹配。
-            const double radius = std::max(3.0 * state.sigma, 0.05);
-            lower = std::max(lower, state.rho - radius);
-            upper = std::min(upper, state.rho + radius);
-        }
-        const Eigen::Vector2d pixel(seed.x, seed.y);
+        const auto& match = measurements[i];
         auto& record = records_.at(seed.record_index);
         ++record.search_attempts;
         // 对应 LSD-SLAM 对失败观测增大不确定度的处理：已收敛深度若连续匹配
@@ -234,8 +333,6 @@ void SemiDenseMapper::updateDepth(const Frame& frame, const Sim3& pose) {
             if (seed.filter.reopen(reopen_sigma)) ++stats_.reopened;
             seed.failed_observations = 0;
         };
-        const auto match = searchEpipolar(reference_->pyramid.front(), frame.gray, pixel,
-                                          camera_, camera_, relative, lower, upper, options_.search);
         if (match.status != EpipolarSearchStatus::kSuccess) {
             ++stats_.search_rejected;
             if (match.status == EpipolarSearchStatus::kNoMatch ||
@@ -246,8 +343,7 @@ void SemiDenseMapper::updateDepth(const Frame& frame, const Sim3& pose) {
         }
         ++stats_.matched;
         ++record.successful_matches;
-        const auto observation = estimateDepthObservation(pixel, match.pixel_current, camera_, camera_,
-                                                           relative, options_.observation);
+        const auto& observation = match.observation;
         if (observation.status != DepthObservationStatus::kSuccess) {
             ++stats_.observation_rejected;
             note_failure();
@@ -261,6 +357,7 @@ void SemiDenseMapper::updateDepth(const Frame& frame, const Sim3& pose) {
             note_failure();
         }
     }
+    stats_.filter_ms = std::chrono::duration<double, std::milli>(Clock::now()-searched).count();
     if (stats_.fused > 0) { last_observation_relative_ = relative; have_observation_pose_ = true; }
     publish();
 }
@@ -293,7 +390,9 @@ KeyframePtr SemiDenseMapper::maybeCreate(const Frame& frame, const Sim3& pose) {
         visible_fraction = double(visible_seeds) / double(converged_seeds);
     if (decideKeyframe(*reference_, pose, sequence_ - reference_sequence_, visible_fraction,
                       options_.policy).status != KeyframeDecisionStatus::kCreate) return nullptr;
+    const auto start = std::chrono::steady_clock::now();
     auto created = createPropagatedKeyframe(frame, pose, *reference_, camera_, camera_, options_.creation);
+    stats_.propagation_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
     if (!created.keyframe) return nullptr;
     cv::Mat indices(camera_.height, camera_.width, CV_32S, cv::Scalar(-1));
     for (std::size_t i = 0; i < seeds_.size(); ++i)

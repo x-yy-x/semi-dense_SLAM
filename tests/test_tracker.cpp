@@ -73,6 +73,13 @@ int main() {
     const auto truth = ref.T_wc * Eigen::Vector3d(-8.0/450,0,0);
     CHECK(feedback.correction()>0.005);
     CHECK((corrected.translation()-truth).norm() < (initial.translation()-truth).norm());
+    // 参考深度为 2，Sim3 尺度 1.5 时，4px 平移对应世界系位移 -12/f。
+    sdslam::FixedDepthTracker scaled(K,"config/frontend.yaml",true);
+    ref.scale = 1.5;
+    CHECK(scaled.track(frame,ref,ref.T_wc,&corrected,&stats) && scaled.usedMap());
+    const auto expected = ref.T_wc * Eigen::Vector3d(-12.0/450,0,0);
+    CHECK((corrected.translation()-expected).norm() < 0.001);
+    ref.scale = 1.0;
     pose=saved;
     ref.depth.valid.setTo(1);
     frame.gray.setTo(128);

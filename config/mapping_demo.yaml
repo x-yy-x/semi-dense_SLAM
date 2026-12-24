@@ -1,0 +1,10 @@
+%YAML:1.0
+---
+# 室内演示，深度单位随单目初始化变化。搜索覆盖约 0.4 至 4 个局部长度单位。
+rho_min: 0.25
+rho_max: 2.5
+zncc_window: 7
+sigma_pixel: 1.0
+convergence_sigma: 0.01
+keyframe_translation_ratio: 0.10
+keyframe_rotation_deg: 8.0

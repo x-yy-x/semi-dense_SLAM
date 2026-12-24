@@ -18,7 +18,12 @@ enum class TrackingState {
     kLost,
 };
 
+struct FrameTimes {
+    double track_ms = 0, mapping_ms = 0, backend_ms = 0;
+};
+
 struct SlamStats {
+    FrameTimes timing;  // 最近一帧的墙钟时间，含关键帧处理。
     int frames = 0;
     int keyframes = 0;
     int loops = 0;
@@ -63,6 +68,11 @@ private:
     TrackingState state_ = TrackingState::kInitializing;
 
     std::vector<std::pair<double, SE3>> trajectory_;
+    // 每个轨迹样本相对其当时参考关键帧保存；回环后用最新 Sim3 重建。
+    struct Anchor { KeyframePtr key; SE3 local; };
+    std::vector<Anchor> anchors_;
+    void appendPose(double timestamp, const SE3& pose);
+    FrameTimes timing_;
     int frames_ = 0;
     int lost_ = 0;
     int loops_ = 0;

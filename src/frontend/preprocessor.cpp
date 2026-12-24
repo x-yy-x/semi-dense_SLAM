@@ -23,7 +23,7 @@ Preprocessor::Preprocessor(const PreprocessConfig& config) : config_(config) {
         config.gradient_threshold <= 0) throw std::invalid_argument("前端预处理参数无效");
 }
 
-PreprocessedFrame Preprocessor::process(const cv::Mat& gray, const cv::Mat& rectified_K) const {
+PreprocessedFrame Preprocessor::process(const cv::Mat& gray, const cv::Mat& rectified_K, int selection_levels) const {
     if (gray.empty() || gray.type() != CV_8UC1 ||
         std::min(gray.rows, gray.cols) < (1 << config_.pyramid_levels) ||
         rectified_K.rows != 3 || rectified_K.cols != 3 || rectified_K.channels() != 1) {
@@ -45,6 +45,10 @@ PreprocessedFrame Preprocessor::process(const cv::Mat& gray, const cv::Mat& rect
         result.intrinsics.push_back(K);
     }
     for (const auto& image : result.pyramid) {
+        if (static_cast<int>(result.pixels.size()) >= selection_levels) {
+            result.pixels.emplace_back();
+            continue;
+        }
         cv::Mat gx, gy, magnitude;
         cv::Sobel(image, gx, CV_32F, 1, 0, 3, 0.125);
         cv::Sobel(image, gy, CV_32F, 0, 1, 3, 0.125);

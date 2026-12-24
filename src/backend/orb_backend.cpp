@@ -286,11 +286,47 @@ std::optional<BAStats> OrbBackend::globalBundleAdjustment() {
         return std::nullopt;
     }
 
-    const auto stats = runGlobalBA(&problem, params_, intrinsics_);
+    const auto graph_poses = problem.poses;
+    auto stats = runGlobalBA(&problem, params_, intrinsics_);
     if (!stats) {
         return std::nullopt;
     }
 
+    // BA 只重建 ORB 地标，宿主的半稠密深度不随之改变。用原深度在图优化前后
+    // 的像素位移检查两套几何是否相容，拒绝整次异常更新，避免只写回一部分帧。
+    constexpr double max_median_shift_px = 2.0;
+    stats->applied = std::isfinite(stats->final_cost) &&
+                     stats->final_cost <= stats->initial_cost;
+    for (size_t i = 0; i < keyframes_.size() && stats->applied; ++i) {
+        const auto& depth = keyframes_[i]->depth;
+        const SE3 delta = problem.poses[i] * graph_poses[i].inverse();
+        if (!delta.matrix().allFinite()) {
+            stats->applied = false;
+            break;
+        }
+        std::vector<double> shifts;
+        for (int y = 0; y < depth.height; ++y) {
+            for (int x = 0; x < depth.width; ++x) {
+                if (depth.valid.at<uchar>(y,x) != 1) continue;
+                const double rho = depth.rho.at<float>(y,x);
+                if (!(rho > 0) || !std::isfinite(rho)) continue;
+                const Eigen::Vector3d p = delta * backProject(
+                    cv::Point2f(float(x),float(y)), 1.0 / rho, intrinsics_);
+                shifts.push_back(p.allFinite() && p.z() > 1e-8
+                    ? std::hypot(intrinsics_.fx*p.x()/p.z()+intrinsics_.cx-x,
+                                 intrinsics_.fy*p.y()/p.z()+intrinsics_.cy-y)
+                    : 1e9);
+            }
+        }
+        if (!shifts.empty()) {
+            auto mid = shifts.begin() + shifts.size()/2;
+            std::nth_element(shifts.begin(), mid, shifts.end());
+            stats->applied = *mid <= max_median_shift_px;
+        } else if (!delta.matrix().isApprox(SE3::Identity().matrix(), 1e-8)) {
+            stats->applied = false;
+        }
+    }
+    if (!stats->applied) return stats;
     for (size_t i = 0; i < keyframes_.size(); ++i) {
         fromBAPose(problem.poses[i], keyframes_[i].get());
     }

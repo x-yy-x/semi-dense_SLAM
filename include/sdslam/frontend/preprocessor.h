@@ -27,7 +27,8 @@ public:
     explicit Preprocessor(const PreprocessConfig& config = PreprocessConfig());
 
     // 输入 CV_8UC1 去畸变图和对应 3x3 K；输出灰度金字塔、梯度选点和每层 K。
-    PreprocessedFrame process(const cv::Mat& gray, const cv::Mat& rectified_K) const;
+    // selection_levels 限定需梯度选点的层数，其余层仍生成图像和内参。
+    PreprocessedFrame process(const cv::Mat& gray, const cv::Mat& rectified_K, int selection_levels = 6) const;
 
 private:
     PreprocessConfig config_;

@@ -377,11 +377,24 @@ int main() {
     sdslam::BackendParams ba_params;
     ba_params.max_iterations = 30;
     ba_params.huber_delta = 1.0;
+    // 同一世界场景，各地标按宿主 h 归一化，各相机平移按自身 g 归一化。
+    // 观测 h/g * (X/h) 与 t/g 的投影应与原始问题一致。
+    auto scaled = synthetic;
+    for (int i = 0; i < pose_number; ++i)
+        scaled.poses[i].translation() /= (1.0 + 0.2*i);
+    for (int j = 0; j < point_number; ++j)
+        scaled.points[j] /= (1.0 + 0.3*(j%4));
+    for (auto& obs : scaled.observations)
+        obs.point_scale = (1.0 + 0.3*(obs.point%4)) / (1.0 + 0.2*obs.keyframe);
+    const auto scaled_stats = sdslam::runGlobalBA(&scaled, ba_params, intrinsics);
     const auto synthetic_stats =
         sdslam::runGlobalBA(&synthetic, ba_params, intrinsics);
     CHECK(static_cast<bool>(synthetic_stats));
     CHECK(synthetic_stats->final_cost <
           0.5 * synthetic_stats->initial_cost);
+    CHECK(scaled_stats && std::abs(scaled_stats->initial_cost-synthetic_stats->initial_cost) < 1e-6);
+    CHECK(scaled_stats->final_cost < 0.5 * scaled_stats->initial_cost);
+    CHECK(std::abs(scaled_stats->final_cost-synthetic_stats->final_cost) < 1e-3);
     std::cout << "synthetic BA: initial_cost="
               << synthetic_stats->initial_cost
               << " final_cost=" << synthetic_stats->final_cost << "\n";

@@ -42,7 +42,7 @@ public:
         // 快速转向的弱纹理区域可能得到低残差但不合理的单位平面运动。
         auto plausible = [&] {
             const SE3 step = target.T_wc.inverse()*(*pose);
-            return step.translation().norm() < 0.15 &&
+            return step.translation().norm() < 0.15 * target.scale &&
                    Eigen::AngleAxisd(step.rotation()).angle() < 0.25;
         };
 
@@ -61,7 +61,7 @@ public:
             if (direct_.trackMapped(frame, reference, prior, &map_pose,
                                     &map_stats)) {
                 const SE3 step = last_.T_wc.inverse() * map_pose;
-                if (step.translation().norm() < 0.15 &&
+                if (step.translation().norm() < 0.15 * target.scale &&
                     Eigen::AngleAxisd(step.rotation()).angle() < 0.25) {
                     correction_ = step.translation().norm();
                     mapped_ = true;
@@ -106,7 +106,7 @@ public:
                     const double angle =
                         Eigen::AngleAxisd(delta.rotation()).angle();
                     // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值。
-                    if (translation < 0.03 && angle < 0.03) {
+                    if (translation < 0.03 * reference.scale && angle < 0.03) {
                         correction_ = translation;
                         mapped_ = true;
                         flow_ = false;
