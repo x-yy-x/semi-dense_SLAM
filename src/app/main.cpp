@@ -110,6 +110,7 @@ int main(int argc, char** argv) {
         "{start_frame | 0 | 文件源跳过的帧数，随后冷启动 }"
         "{seeds | 0 | 在线种子上限，0 沿用默认值或 dense }"
         "{balanced | 0 | 按 32 像素网格均衡种子 }"
+        "{rotation_fallback | 1 | 明显转弯且地图跟踪失败时尝试仅估计旋转 }"
         "{reverse | 0 | 未收敛种子双向极线检查 }"
         "{pace | 0 | 依照 TUM 采集时间戳限制播放进度 }"
         "{record | 0 | 保存渲染帧和墙钟时间戳 }"

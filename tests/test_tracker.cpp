@@ -80,6 +80,26 @@ int main() {
     const auto expected = ref.T_wc * Eigen::Vector3d(-12.0/450,0,0);
     CHECK((corrected.translation()-expected).norm() < 0.001);
     ref.scale = 1.0;
+
+    // 无地图深度、恒定相机中心，低对比度纹理下仅恢复旋转。
+    sdslam::FixedDepthTracker turning(K,"config/frontend.yaml",true);
+    ref.depth.valid.setTo(2);
+    cv::Mat low_contrast = texture.clone();
+    for (int x=20; x<620; x+=60)
+        for (int y=25; y<455; y+=55)
+            cv::rectangle(low_contrast, {x,y}, {x+10,y+10}, cv::Scalar((x+y)%200+25), -1);
+    low_contrast.convertTo(ref.pyramid.front(), CV_8U, 0.25, 100);
+    const auto turn = Eigen::AngleAxisd(0.045, Eigen::Vector3d::UnitY()).toRotationMatrix();
+    for (int i=0;i<3;++i) for (int j=0;j<3;++j) H.at<double>(i,j)=turn(i,j);
+    cv::warpPerspective(ref.pyramid.front(),frame.gray,K*H*K.inv(),texture.size());
+    sdslam::SE3 bad_prior = ref.T_wc;
+    bad_prior.translation() += Eigen::Vector3d(0.025,0,0);
+    CHECK(turning.track(frame, ref, bad_prior, &pose, &stats));
+    CHECK(stats.rotation_only);
+    CHECK(pose.translation().isApprox(ref.T_wc.translation()));
+    CHECK(Eigen::AngleAxisd(pose.linear().transpose()*ref.T_wc.linear()*turn.transpose()).angle() < 0.002);
+
+    ref.pyramid.front() = texture;
     pose=saved;
     ref.depth.valid.setTo(1);
     frame.gray.setTo(128);

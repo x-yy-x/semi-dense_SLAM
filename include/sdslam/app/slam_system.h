@@ -27,6 +27,7 @@ struct SlamStats {
     int frames = 0;
     int keyframes = 0;
     int loops = 0;
+    int rejected_loops = 0;
     int lost = 0;
     int ba_runs = 0;
     BAStats last_ba;
@@ -76,6 +77,7 @@ private:
     int frames_ = 0;
     int lost_ = 0;
     int loops_ = 0;
+    int rejected_loops_ = 0;
     int ba_runs_ = 0;
     BAStats last_ba_;
     mutable std::mutex mutex_;

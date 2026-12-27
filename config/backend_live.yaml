@@ -1,6 +1,6 @@
 %YAML:1.0
 ---
-# 实时预览仍做 ORB 回环与 Sim3 图优化。Eigen 全局 BA 同步阻塞，保留在 backend.yaml。
+# 实时预览仍做 ORB 回环与 Sim3 图优化。Eigen 全局 BA 同步阻塞，可用 backend_demo.yaml 显式测试。
 orb_features: 500
 ratio: 0.70
 min_matches: 40

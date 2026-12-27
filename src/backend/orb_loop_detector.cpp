@@ -1,6 +1,7 @@
 #include "sdslam/backend/orb_loop_detector.h"
 
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <random>
 
@@ -10,13 +11,14 @@
 namespace sdslam {
 namespace {
 
-// 取关键点附近第一个有效深度；半稠密深度在边缘处可能有空洞。
+// 取关键点附近最近的有效深度；半稠密深度在边缘处可能有空洞。
 double depthAt(const DepthMap& depth, const cv::KeyPoint& keypoint) {
     if (depth.empty()) {
         return 0.0;
     }
     const int center_x = cvRound(keypoint.pt.x);
     const int center_y = cvRound(keypoint.pt.y);
+    double nearest = 9.0, value = 0.0;
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
             const int x = center_x + dx;
@@ -29,12 +31,14 @@ double depthAt(const DepthMap& depth, const cv::KeyPoint& keypoint) {
                 continue;
             }
             const float rho = depth.rho.at<float>(y, x);
-            if (std::isfinite(rho) && rho > 1e-6f) {
-                return 1.0 / static_cast<double>(rho);
+            const double distance = std::hypot(x-keypoint.pt.x, y-keypoint.pt.y);
+            if (std::isfinite(rho) && rho > 1e-6f && distance < nearest) {
+                nearest = distance;
+                value = 1.0 / static_cast<double>(rho);
             }
         }
     }
-    return 0.0;
+    return value;
 }
 
 Eigen::Vector3d backProject(const cv::Point2f& pixel, double depth,
@@ -76,6 +80,8 @@ bool umeyama(const std::vector<Eigen::Vector3d>& source,
 
     const Eigen::JacobiSVD<Eigen::Matrix3d> svd(
         covariance, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    // 平面可以估计旋转；近共线的点会让垂直方向的旋转难以约束。
+    if (svd.singularValues()[1] < 0.005 * svd.singularValues()[0]) return false;
     Eigen::Matrix3d correction = Eigen::Matrix3d::Identity();
     if (svd.matrixU().determinant() * svd.matrixV().determinant() < 0.0) {
         correction(2, 2) = -1.0;
@@ -153,15 +159,27 @@ std::optional<LoopEdge> OrbLoopDetector::detect(
         std::vector<std::vector<cv::DMatch>> knn_matches;
         matcher.knnMatch(query.orb_desc, candidate->orb_desc, knn_matches, 2);
 
+        const auto passes_ratio = [&](const std::vector<cv::DMatch>& pair) {
+            return pair.size() >= 2 && pair[0].distance < params_.ratio * pair[1].distance;
+        };
+        // 比率检验后先去重。完整反向匹配推迟到双向几何通过的少量描述子，
+        // 免得每个历史候选都执行两次全量暴力匹配。
+        std::vector<int> best_query(candidate->orb_desc.rows, -1);
+        for (const auto& pair : knn_matches) {
+            if (!passes_ratio(pair)) continue;
+            const auto& match = pair[0];
+            int& selected = best_query[match.trainIdx];
+            if (selected < 0 || match.distance < knn_matches[selected][0].distance)
+                selected = match.queryIdx;
+        }
+
         std::vector<cv::Point2f> query_points;
         std::vector<cv::Point2f> candidate_points;
         std::vector<size_t> query_indices;
         std::vector<size_t> candidate_indices;
         for (const auto& pair : knn_matches) {
-            if (pair.size() < 2) {
-                continue;
-            }
-            if (pair[0].distance >= params_.ratio * pair[1].distance) {
+            if (!passes_ratio(pair) ||
+                best_query[pair[0].trainIdx] != pair[0].queryIdx) {
                 continue;
             }
             const cv::KeyPoint& query_keypoint =
@@ -198,6 +216,7 @@ std::optional<LoopEdge> OrbLoopDetector::detect(
 
         std::vector<Eigen::Vector3d> source;
         std::vector<Eigen::Vector3d> target;
+        std::vector<size_t> correspondences;
         for (size_t i = 0; i < query_indices.size(); ++i) {
             if (inlier_mask[i] == 0) {
                 continue;
@@ -214,6 +233,7 @@ std::optional<LoopEdge> OrbLoopDetector::detect(
                 backProject(query_points[i], query_depth, intrinsics_));
             target.push_back(
                 backProject(candidate_points[i], candidate_depth, intrinsics_));
+            correspondences.push_back(i);
         }
         if (static_cast<int>(source.size()) < params_.min_3d_pairs) {
             continue;
@@ -231,13 +251,53 @@ std::optional<LoopEdge> OrbLoopDetector::detect(
             continue;
         }
 
-        if (geometric_inliers > best_inliers) {
-            best_inliers = geometric_inliers;
+        const auto inverse = similarity->inverse();
+        const auto reprojection = [&](const Eigen::Vector3d& p, cv::Point2f pixel) {
+            if (!(p.z() > 1e-8)) return false;
+            return std::hypot(intrinsics_.fx*p.x()/p.z()+intrinsics_.cx-pixel.x,
+                              intrinsics_.fy*p.y()/p.z()+intrinsics_.cy-pixel.y) <= 3.0;
+        };
+        const auto cell = [&](cv::Point2f p) {
+            return std::clamp(int(p.x*4/intrinsics_.width),0,3) +
+                4*std::clamp(int(p.y*3/intrinsics_.height),0,2);
+        };
+        // 2D 内点数量不能代表 Sim3 质量。在双向投影和 3D 一致的内点上排名，
+        // 并排除只集中在局部小区域的候选。
+        cv::Mat reverse_descriptors;
+        std::vector<size_t> geometrically_verified;
+        for (size_t i = 0; i < source.size(); ++i) {
+            const auto p = similarity->transform(source[i]);
+            const size_t j = correspondences[i];
+            if ((p-target[i]).norm() >= threshold ||
+                !reprojection(p,candidate_points[j]) ||
+                !reprojection(inverse.transform(target[i]), query_points[j])) continue;
+            geometrically_verified.push_back(j);
+        }
+        if (geometrically_verified.size() < static_cast<size_t>(params_.min_3d_pairs) ||
+            geometrically_verified.size() < 0.55*source.size()) continue;
+        for (size_t j : geometrically_verified)
+            reverse_descriptors.push_back(candidate->orb_desc.row(int(candidate_indices[j])));
+        std::vector<cv::DMatch> reverse;
+        matcher.match(reverse_descriptors, query.orb_desc, reverse);
+        std::bitset<12> query_cells, candidate_cells;
+        int verified = 0;
+        for (const auto& m : reverse) {
+            const size_t j = geometrically_verified[m.queryIdx];
+            if (static_cast<size_t>(m.trainIdx) != query_indices[j]) continue;
+            query_cells.set(cell(query_points[j]));
+            candidate_cells.set(cell(candidate_points[j]));
+            ++verified;
+        }
+        if (verified < params_.min_3d_pairs || verified < 0.55*source.size() ||
+            query_cells.count() < 3 || candidate_cells.count() < 3) continue;
+
+        if (verified > best_inliers) {
+            best_inliers = verified;
             LoopEdge edge;
             edge.from = query.id;
             edge.to = candidate->id;
             edge.T_from_to = *similarity;
-            edge.chi2 = static_cast<double>(geometric_inliers);
+            edge.chi2 = static_cast<double>(verified);
             best_loop = edge;
         }
     }

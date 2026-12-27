@@ -230,6 +230,17 @@ public:
     }
 };
 
+class RotationTracker : public sdslam::MockTracker {
+public:
+    bool track(const sdslam::Frame&, const sdslam::Keyframe&, const sdslam::SE3&,
+               sdslam::SE3* pose, sdslam::TrackStats* stats) override {
+        *pose = sdslam::SE3::Identity();
+        pose->linear() = Eigen::AngleAxisd(0.1, Eigen::Vector3d::UnitY()).toRotationMatrix();
+        stats->rotation_only = true;
+        return true;
+    }
+};
+
 class ScaledLoop : public FakeBackend {
 public:
     sdslam::KeyframePtr first;
@@ -337,6 +348,14 @@ int main() {
     CHECK(recording_ptr->initialize_calls == 1);
     CHECK(init_system.stats().keyframes == 1);
 
+    sdslam::SlamSystem turning(std::make_unique<RotationTracker>(),
+        std::make_unique<sdslam::MockMapper>(1), std::make_unique<sdslam::MockBackend>());
+    CHECK(turning.processFrame(makeFrame(0.0)));
+    CHECK(turning.processFrame(makeFrame(0.1), &pose, &track_stats));
+    CHECK(track_stats.rotation_only && turning.stats().keyframes == 1);
+    CHECK(turning.trajectory().size() == 2 && pose.translation().isZero());
+    CHECK(std::abs(Eigen::AngleAxisd(pose.linear()).angle() - 0.1) < 1e-8);
+
     // 真实回环后端通过系统门面触发 detectLoop -> optimize 的链路。
     sdslam::CameraIntrinsics loop_intrinsics;
     loop_intrinsics.fx = 500.0;
@@ -351,6 +370,11 @@ int main() {
     sdslam::BackendParams loop_params;
     loop_params.min_gap = 0;
     loop_params.enable_global_ba = false;
+    // SlamSystem 以首帧为坐标原点。保留原人造对应的相对位姿，注入很小的 VO 漂移。
+    query->T_wc = candidate->T_wc.inverse() * query->T_wc;
+    const auto true_query = query->T_wc;
+    query->T_wc.translation().x() += 0.01;
+    const auto initial_query = query->T_wc;
     auto orb_backend = std::make_unique<sdslam::OrbBackend>(
         loop_intrinsics, loop_params);
     sdslam::SlamSystem loop_system_with_orb(
@@ -363,6 +387,21 @@ int main() {
     CHECK(orb_loop_stats.keyframes == 2);
     CHECK(orb_loop_stats.loops == 1);
     CHECK(loop_system_with_orb.trajectory().size() == 2);
+    CHECK((pose.translation()-true_query.translation()).norm() <
+          (initial_query.translation()-true_query.translation()).norm());
+
+    // 同一有效回环测量与极端错误的 VO 不相容，拒绝时不得写回或累计 BA。
+    CHECK(buildLoopKeyframes(loop_intrinsics, &candidate, &query));
+    const auto bad_query = query->T_wc;
+    auto rejecting = std::make_unique<sdslam::OrbBackend>(loop_intrinsics, loop_params);
+    auto* backend_ptr = rejecting.get();
+    sdslam::SlamSystem rejected(std::make_unique<sdslam::MockTracker>(),
+        std::make_unique<ScriptedLoopMapper>(candidate, query), std::move(rejecting));
+    CHECK(rejected.processFrame(makeFrame(0.0)));
+    CHECK(rejected.processFrame(makeFrame(0.1)));
+    CHECK(rejected.stats().loops == 0 && rejected.stats().rejected_loops == 1);
+    CHECK(rejected.stats().ba_runs == 0 && backend_ptr->loopEdges().empty());
+    CHECK(query->T_wc.isApprox(bad_query) && query->scale == 1.0);
 
     std::cout << "test_app passed\n";
     return 0;

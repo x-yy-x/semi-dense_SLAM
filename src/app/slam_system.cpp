@@ -118,6 +118,12 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
     last_pose_ = tracked_pose;
     state_ = TrackingState::kTracking;
 
+    if (track_stats.rotation_only) {
+        appendPose(frame.timestamp, tracked_pose);
+        if (pose) *pose = tracked_pose;
+        return true;
+    }
+
     // 回环后参考关键帧的 scale 可能不再是 1；系统把当前尺度随位姿一起传给建图器。
     const double reference_scale =
         reference->scale > 1e-9 ? reference->scale : 1.0;
@@ -131,23 +137,26 @@ bool SlamSystem::processFrame(const Frame& frame, SE3* pose,
         backend_->addKeyframe(keyframe);
         if (backend_->detectLoop(*keyframe)) {
             backend_->optimize();
-            ++loops_;
-            // 只计入通过几何一致性检查并实际写回的 BA。
-            if (auto ba = backend_->globalBundleAdjustment(); ba && ba->applied) {
-                last_ba_ = *ba;
-                ++ba_runs_;
-            }
-            // 位姿图/BA 修正了当前关键帧，跟踪器下一帧的先验也要跟着更新。
-            tracked_pose = keyframe->T_wc;
-            last_pose_ = tracked_pose;
-            previous_pose_ = last_pose_;
+            if (!backend_->lastOptimizationApplied()) ++rejected_loops_;
+            else {
+                ++loops_;
+                // 只计入通过几何一致性检查并实际写回的 BA。
+                if (auto ba = backend_->globalBundleAdjustment(); ba && ba->applied) {
+                    last_ba_ = *ba;
+                    ++ba_runs_;
+                }
+                // 位姿图/BA 修正了当前关键帧，跟踪器下一帧的先验也要跟着更新。
+                tracked_pose = keyframe->T_wc;
+                last_pose_ = tracked_pose;
+                previous_pose_ = last_pose_;
 
-            // 不能只替换关键帧时间戳，它们之间的普通帧和 LOST 占位也属于同一局部系。
-            for (size_t i = 0; i < anchors_.size(); ++i) {
-                const auto& anchor = anchors_[i];
-                auto& corrected = trajectory_[i].second;
-                corrected.linear() = anchor.key->T_wc.linear() * anchor.local.linear();
-                corrected.translation() = anchor.key->transformToWorld(anchor.local.translation());
+                // 不能只替换关键帧时间戳，它们之间的普通帧和 LOST 占位也属于同一局部系。
+                for (size_t i = 0; i < anchors_.size(); ++i) {
+                    const auto& anchor = anchors_[i];
+                    auto& corrected = trajectory_[i].second;
+                    corrected.linear() = anchor.key->T_wc.linear() * anchor.local.linear();
+                    corrected.translation() = anchor.key->transformToWorld(anchor.local.translation());
+                }
             }
         }
         timing_.backend_ms = elapsed();
@@ -188,6 +197,7 @@ SlamStats SlamSystem::stats() const {
     result.frames = frames_;
     result.keyframes = static_cast<int>(map_.size());
     result.loops = loops_;
+    result.rejected_loops = rejected_loops_;
     result.lost = lost_;
     result.ba_runs = ba_runs_;
     result.last_ba = last_ba_;

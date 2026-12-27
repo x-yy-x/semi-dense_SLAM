@@ -368,7 +368,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
     const bool record = parser.get<int>("record") != 0;
     if (record) fs::create_directories(root / "frames");
     std::ofstream timing(root / "timing.csv");
-    timing << "frame,timestamp,wall_s,track_ms,mapping_ms,search_ms,filter_ms,propagation_ms,backend_ms,render_ms,present_ms,record_ms,kf,converged,shown,fused,loops,ba\n"
+    timing << "frame,timestamp,wall_s,track_ms,mapping_ms,search_ms,filter_ms,propagation_ms,backend_ms,render_ms,present_ms,record_ms,kf,converged,shown,fused,loops,ba,loop_rejected\n"
            << std::setprecision(17);
     const int budget = parser.get<int>("seeds");
     if (budget < 0 || budget > 1000000) {
@@ -452,7 +452,8 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
             failures = 0;
             start = i;
             auto frontend = std::make_unique<FixedDepthTracker>(
-                K, parser.get<std::string>("frontend"), true);
+                K, parser.get<std::string>("frontend"), true,
+                parser.get<int>("rotation_fallback") != 0);
             tracker = frontend.get();
             std::unique_ptr<Backend> backend;
             if (loop_enabled) {
@@ -501,11 +502,12 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
         accepted += tracker->usedMap();
         const char* state = !ref ? "INIT"
                                  : !ok ? "LOST"
+                                       : stats.rotation_only ? "ROT"
                                        : tracker->usedMap()
                                              ? "MAP"
                                              : tracker->usedFlow() ? "FLOW" : "TRACK";
         log << frame.timestamp << ',' << state << ',' << stats.n_pixels << ',';
-        if (ref && ok && !tracker->usedFlow()) {
+        if (ref && ok && !tracker->usedFlow() && !stats.rotation_only) {
             log << stats.mean_residual;
         }
         log << ',' << stats.inlier_ratio << ',' << start << ',' << available << ','
@@ -515,6 +517,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
         const auto& ms = mapper->stats();
         const auto active_ref = system->map().reference();
         const auto converged = ms.converged;
+        const bool observed_translation = ok && !stats.rotation_only;
         const double render_start = seconds();
         double rendered = render_start, presented = rendered;
         if (display || record) {
@@ -667,12 +670,13 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
         const auto& t = slam_stats.timing;
         const double end = seconds();
         timing << i << ',' << frame.timestamp << ',' << end << ',' << t.track_ms << ','
-               << t.mapping_ms << ',' << (ok ? ms.search_ms : 0) << ','
-               << (ok ? ms.filter_ms : 0) << ',' << (ok ? ms.propagation_ms : 0) << ','
+               << t.mapping_ms << ',' << (observed_translation ? ms.search_ms : 0) << ','
+               << (observed_translation ? ms.filter_ms : 0) << ',' << (observed_translation ? ms.propagation_ms : 0) << ','
                << t.backend_ms << ',' << (rendered-render_start)*1000 << ','
                << (display ? (presented-rendered)*1000 : 0) << ',' << (record ? (end-presented)*1000 : 0) << ','
                << slam_stats.keyframes << ',' << converged << ',' << cloud_points << ','
-               << (ok ? ms.fused : 0) << ',' << slam_stats.loops << ',' << slam_stats.ba_runs << '\n';
+               << (observed_translation ? ms.fused : 0) << ',' << slam_stats.loops << ','
+               << slam_stats.ba_runs << ',' << slam_stats.rejected_loops << '\n';
         ++i;
         if (i % 100 == 0) {
             std::cout << i << " MAP=" << accepted << " LOST=" << lost << std::endl;
@@ -694,6 +698,7 @@ int runOnline(VideoSource video, const Camera& camera, Frame first_frame,
     const auto final_stats = system ? system->stats() : SlamStats{};
     std::cout << i << " frames, MAP=" << accepted << " LOST=" << lost
               << " loops=" << final_stats.loops
+              << " rejected_loops=" << final_stats.rejected_loops
               << " ba=" << final_stats.ba_runs << std::endl;
     return accepted ? 0 : 2;
 }

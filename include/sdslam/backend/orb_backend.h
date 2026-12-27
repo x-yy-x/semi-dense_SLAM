@@ -19,6 +19,7 @@ public:
     void addKeyframe(const KeyframePtr& keyframe) override;
     std::optional<LoopEdge> detectLoop(const Keyframe& keyframe) override;
     void optimize() override;
+    bool lastOptimizationApplied() const override;
     std::optional<BAStats> globalBundleAdjustment() override;
 
     std::vector<LoopEdge> loopEdges() const;
@@ -38,6 +39,8 @@ private:
     std::vector<Sim3PoseGraph::Edge> vo_edges_;
     std::vector<LoopEdge> loop_edges_;
     Sim3PoseGraph::Result last_result_;
+    size_t accepted_loops_ = 0;
+    bool last_applied_ = false;
 };
 
 }  // namespace sdslam

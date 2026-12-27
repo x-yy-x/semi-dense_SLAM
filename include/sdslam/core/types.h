@@ -58,6 +58,8 @@ struct TrackStats {
     int n_pixels = 0;
     double mean_residual = 0.0;
     double inlier_ratio = 0.0;
+    // 纯旋转回退可以维护姿态，但没有新平移观测，禁止融合深度。
+    bool rotation_only = false;
 };
 
 }  // namespace sdslam

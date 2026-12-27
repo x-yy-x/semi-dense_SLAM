@@ -289,6 +289,15 @@ int main() {
     CHECK(std::abs(estimated->scale - truth.scale) < 0.02);
     CHECK((estimated->translation - truth.translation).norm() < 0.02);
 
+    // 3D 点即使数量充足，近共线时也不能约束绕直线的旋转。
+    source.clear();
+    target.clear();
+    for (int i = 0; i < 80; ++i) {
+        source.emplace_back(i*0.01, 0.0, 2.0);
+        target.push_back(truth.transform(source.back()));
+    }
+    CHECK(!sdslam::OrbLoopDetector::estimateSim3(source, target, 0.02, 20));
+
     // 回环后端：同一纹理的 4 个关键帧应能完成特征提取、位姿图优化，
     // 并构建全局 BA 问题（未启用 Ceres 时不执行求解）。
     sdslam::BackendParams backend_params;

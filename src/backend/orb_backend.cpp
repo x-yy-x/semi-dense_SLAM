@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <set>
 #include <utility>
@@ -67,6 +68,66 @@ void fromBAPose(const SE3& ba_pose, Keyframe* keyframe) {
         -scale * keyframe->T_wc.linear() * ba_pose.translation();
 }
 
+// 关键帧深度保存在局部相机系。比较同一批点在相邻关键帧的优化前后投影，
+// 同时检查像素与 Z；纯沿光轴形变可能几乎不改变中心区域的像素。
+bool preservesOverlap(const Keyframe& host, const Sim3& before,
+                      const Sim3& after, const CameraIntrinsics& k) {
+    if (host.depth.empty()) return true;
+    std::vector<double> pixels, depth_change;
+    // 按有效点顺序采样，避免固定像素步长恰好跳过稀疏网格。
+    size_t eligible = 0;
+    for (int y = 0; y < host.depth.height; ++y) {
+        for (int x = 0; x < host.depth.width; ++x) {
+            if (host.depth.valid.at<uchar>(y, x) != 1) continue;
+            const double rho = host.depth.rho.at<float>(y, x);
+            if (!(rho > 0) || !std::isfinite(rho) || eligible++ % 8 != 0) continue;
+            const auto p = backProject(cv::Point2f(float(x),float(y)), 1.0/rho, k);
+            const auto a = before.transform(p);
+            if (!(a.z() > 1e-8)) continue;
+            const double u = k.fx*a.x()/a.z()+k.cx, v = k.fy*a.y()/a.z()+k.cy;
+            if (!(u >= 2 && u < k.width-2 && v >= 2 && v < k.height-2)) continue;
+            const auto b = after.transform(p);
+            if (!b.allFinite() || b.z() <= 1e-8) {
+                pixels.push_back(std::numeric_limits<double>::infinity());
+                depth_change.push_back(std::numeric_limits<double>::infinity());
+            } else {
+                pixels.push_back(std::hypot(k.fx*b.x()/b.z()+k.cx-u,
+                                            k.fy*b.y()/b.z()+k.cy-v));
+                depth_change.push_back(std::abs(std::log(b.z()/a.z())));
+            }
+        }
+    }
+    if (pixels.size() < 12) return true;  // 无足够重叠，仍使用下面的相对位姿门限。
+    const auto p90 = [](std::vector<double>& values) {
+        auto nth = values.begin() + (values.size()-1)*9/10;
+        std::nth_element(values.begin(), nth, values.end());
+        return *nth;
+    };
+    return p90(pixels) <= 4.0 && p90(depth_change) <= std::log(1.06);
+}
+
+bool preservesLocalMap(const std::vector<KeyframePtr>& keys,
+                       const std::vector<Sim3>& proposed, const CameraIntrinsics& k) {
+    for (const auto& pose : proposed) {
+        if (!pose.rotation.allFinite() || !pose.translation.allFinite() ||
+            !std::isfinite(pose.scale) || pose.scale <= 1e-8) return false;
+    }
+    // 不限制整个地图的刚体移动，只限制邻接视图被拉开的程度。
+    for (size_t i = 1; i < keys.size(); ++i) {
+        const auto prev = sim3FromSE3(keys[i-1]->T_wc, keys[i-1]->scale);
+        const auto curr = sim3FromSE3(keys[i]->T_wc, keys[i]->scale);
+        const auto before = relativeSim3(prev, curr);
+        const auto after = relativeSim3(proposed[i-1], proposed[i]);
+        const Sim3 change = after * before.inverse();
+        if (std::abs(std::log(change.scale)) > std::log(1.08) ||
+            Eigen::AngleAxisd(change.rotation).angle() > 0.05 ||
+            change.translation.norm() > 0.08 ||
+            !preservesOverlap(*keys[i-1], before, after, k) ||
+            !preservesOverlap(*keys[i], before.inverse(), after.inverse(), k)) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 OrbBackend::OrbBackend(const CameraIntrinsics& intrinsics,
@@ -120,6 +181,7 @@ std::optional<LoopEdge> OrbBackend::detectLoop(const Keyframe& keyframe) {
 
 void OrbBackend::optimize() {
     std::lock_guard<std::mutex> lock(mutex_);
+    last_applied_ = false;
     if (keyframes_.size() < 2) {
         return;
     }
@@ -136,9 +198,25 @@ void OrbBackend::optimize() {
     }
 
     last_result_ = graph.optimize(params_.max_iterations, params_.huber_delta);
-    for (const auto& keyframe : keyframes_) {
-        applyPose(graph.pose(keyframe->id), keyframe.get());
+    std::vector<Sim3> proposed;
+    proposed.reserve(keyframes_.size());
+    for (const auto& key : keyframes_) proposed.push_back(graph.pose(key->id));
+
+    // 先试算，整批通过才写回。不合格的新闭环边不进入下一次位姿图或 BA。
+    last_applied_ = std::isfinite(last_result_.final_cost) &&
+        last_result_.final_cost <= last_result_.initial_cost &&
+        preservesLocalMap(keyframes_, proposed, intrinsics_);
+    if (last_applied_) {
+        for (size_t i = 0; i < keyframes_.size(); ++i) applyPose(proposed[i], keyframes_[i].get());
+        accepted_loops_ = loop_edges_.size();
+    } else {
+        loop_edges_.resize(accepted_loops_);
     }
+}
+
+bool OrbBackend::lastOptimizationApplied() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return last_applied_;
 }
 
 std::optional<BAStats> OrbBackend::globalBundleAdjustment() {
@@ -327,8 +405,17 @@ std::optional<BAStats> OrbBackend::globalBundleAdjustment() {
         }
     }
     if (!stats->applied) return stats;
+    std::vector<Sim3> proposed;
+    proposed.reserve(keyframes_.size());
     for (size_t i = 0; i < keyframes_.size(); ++i) {
-        fromBAPose(problem.poses[i], keyframes_[i].get());
+        Keyframe candidate;
+        candidate.scale = keyframes_[i]->scale;
+        fromBAPose(problem.poses[i], &candidate);
+        proposed.push_back(sim3Of(candidate));
+    }
+    stats->applied = preservesLocalMap(keyframes_, proposed, intrinsics_);
+    if (stats->applied) {
+        for (size_t i = 0; i < keyframes_.size(); ++i) applyPose(proposed[i], keyframes_[i].get());
     }
     return stats;
 }

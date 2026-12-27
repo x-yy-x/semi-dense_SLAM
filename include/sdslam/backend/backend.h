@@ -38,6 +38,8 @@ public:
 
     // 优化 Sim(3) 位姿图，并更新关键帧位姿与尺度。
     virtual void optimize() = 0;
+    // 有写回门限的后端可报告试算被拒绝，避免触发后续 BA 或修正轨迹。
+    virtual bool lastOptimizationApplied() const { return true; }
 
     // 回环收敛后离线运行：优化关键帧位姿与 ORB 地标。
     // 未启用或数据不足时返回 nullopt。

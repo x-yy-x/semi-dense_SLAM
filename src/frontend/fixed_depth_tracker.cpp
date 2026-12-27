@@ -1,12 +1,90 @@
 #include "sdslam/frontend/fixed_depth_tracker.h"
 
 #include <opencv2/calib3d.hpp>
+#include <algorithm>
+#include <bitset>
+#include <random>
+#include <Eigen/SVD>
 #include <opencv2/video/tracking.hpp>
 
 namespace sdslam {
 
+bool FixedDepthTracker::trackRotation(const std::vector<cv::Point2f>& source_pixels,
+                                      const std::vector<cv::Point2f>& pixels,
+                                      cv::Size size, const Keyframe& target,
+                                      SE3* pose, TrackStats* stats) const {
+    if (source_pixels.size() < 30) return false;
+    const double fx = K_.at<double>(0,0), fy = K_.at<double>(1,1);
+    const double cx = K_.at<double>(0,2), cy = K_.at<double>(1,2);
+    const auto ray = [&](const cv::Point2f& p) -> Eigen::Vector3d {
+        return Eigen::Vector3d((p.x-cx)/fx, (p.y-cy)/fy, 1.0).normalized();
+    };
+    std::vector<Eigen::Vector3d> from, to;
+    for (size_t i = 0; i < source_pixels.size(); ++i) {
+        from.push_back(ray(source_pixels[i]));
+        to.push_back(ray(pixels[i]));
+    }
+
+    // 纯旋转时像素方向满足 b ≈ R*a，与深度无关。用双向 LK 加 RANSAC，
+    // 防止少数角点或错误光流把平移伪装成旋转。
+    const auto fit = [&](const Eigen::Matrix3d& covariance) -> Eigen::Matrix3d {
+        Eigen::JacobiSVD<Eigen::Matrix3d> svd(covariance, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        Eigen::Matrix3d d = Eigen::Matrix3d::Identity();
+        d(2,2) = (svd.matrixU()*svd.matrixV().transpose()).determinant() < 0 ? -1.0 : 1.0;
+        return svd.matrixU()*d*svd.matrixV().transpose();
+    };
+    const auto error_px = [&](const Eigen::Matrix3d& R, size_t i) {
+        const Eigen::Vector3d q = R*from[i];
+        if (q.z() <= 1e-8) return 1e9;
+        return std::hypot(fx*q.x()/q.z()+cx-pixels[i].x, fy*q.y()/q.z()+cy-pixels[i].y);
+    };
+    std::mt19937 rng(391);
+    std::uniform_int_distribution<size_t> index(0, from.size()-1);
+    size_t best_count = 0;
+    Eigen::Matrix3d best = Eigen::Matrix3d::Identity();
+    constexpr double threshold_px = 1.3;
+    for (int run = 0; run < 30; ++run) {
+        const size_t a = index(rng), b = index(rng);
+        if (a == b || from[a].cross(from[b]).norm() < 0.08) continue;
+        const Eigen::Matrix3d R = fit(to[a]*from[a].transpose() + to[b]*from[b].transpose());
+        size_t n = 0;
+        for (size_t i = 0; i < from.size(); ++i) if (error_px(R,i) <= threshold_px) ++n;
+        if (n > best_count) { best = R; best_count = n; }
+    }
+    if (best_count < 25 || best_count < 0.8*from.size()) return false;
+    Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+    for (size_t i = 0; i < from.size(); ++i)
+        if (error_px(best,i) <= threshold_px) covariance += to[i]*from[i].transpose();
+    best = fit(covariance);
+    const double angle = Eigen::AngleAxisd(best).angle();
+    if (!(angle > 0.015 && angle < 0.55)) return false;
+
+    std::bitset<12> cells;
+    std::vector<double> errors;
+    double min_x = size.width, max_x = 0, min_y = size.height, max_y = 0;
+    for (size_t i = 0; i < from.size(); ++i) {
+        const double err = error_px(best, i);
+        if (!(err <= threshold_px)) continue;
+        errors.push_back(err);
+        const double x = source_pixels[i].x, y = source_pixels[i].y;
+        cells.set(std::min(3,int(x*4/size.width)) + 4*std::min(2,int(y*3/size.height)));
+        min_x = std::min(min_x,x); max_x = std::max(max_x,x);
+        min_y = std::min(min_y,y); max_y = std::max(max_y,y);
+    }
+    if (errors.size() < 25 || errors.size() < 0.8*from.size() || cells.count() < 5 ||
+        max_x-min_x < 0.3*size.width || max_y-min_y < 0.25*size.height) return false;
+    auto mid = errors.begin()+errors.size()/2;
+    std::nth_element(errors.begin(),mid,errors.end());
+    if (*mid > 0.65) return false;
+
+    *pose = target.T_wc;
+    pose->linear() = target.T_wc.linear()*best.transpose();
+    *stats = {int(from.size()), 0.0, double(errors.size())/from.size(), true};
+    return true;
+}
+
 bool FixedDepthTracker::trackFlow(const Frame& frame, const Keyframe& target,
-               SE3* pose, TrackStats* stats) const {
+               SE3* pose, TrackStats* stats, bool try_rotation, bool rotation_only) const {
     const auto& prev = target.pyramid.front();
     std::vector<cv::Point2f> a, b, back;
     cv::goodFeaturesToTrack(prev, a, 400, 0.01, 10);
@@ -15,10 +93,22 @@ bool FixedDepthTracker::trackFlow(const Frame& frame, const Keyframe& target,
     std::vector<float> err, back_err;
     cv::calcOpticalFlowPyrLK(prev, frame.gray, a, b, ok, err);
     cv::calcOpticalFlowPyrLK(frame.gray, prev, b, back, reverse, back_err);
+    if (try_rotation) {
+        std::vector<cv::Point2f> observed_source, observed_current;
+        for (size_t i=0; i<a.size(); ++i) {
+            if (!ok[i] || !reverse[i] || !(err[i] < 22.0) ||
+                !(cv::norm(a[i]-back[i]) <= 0.9) ||
+                !(b[i].x >= 2 && b[i].x < prev.cols-2 && b[i].y >= 2 && b[i].y < prev.rows-2)) continue;
+            observed_source.push_back(a[i]);
+            observed_current.push_back(b[i]);
+        }
+        if (trackRotation(observed_source, observed_current, prev.size(), target, pose, stats)) return true;
+    }
+    if (rotation_only) return false;
     std::vector<cv::Point3f> xyz;
     std::vector<cv::Point2f> uv;
     for (size_t i=0; i<a.size(); ++i) {
-        if (!ok[i] || !reverse[i] || err[i]>25 || cv::norm(a[i]-back[i])>1) continue;
+        if (!ok[i] || !reverse[i] || !(err[i] <= 25) || !(cv::norm(a[i]-back[i])<=1)) continue;
         const cv::Point pixel(a[i]);
         const double rho = target.depth.rho.at<float>(pixel);
         if (target.depth.valid.at<uchar>(pixel) != 1 || !(rho > 0)) continue;

@@ -8,8 +8,11 @@ namespace sdslam {
 // 相邻帧用单位平面估计短基线运动。开启反馈时再用真实地图对齐。
 class FixedDepthTracker final : public Tracker {
 public:
-    FixedDepthTracker(const cv::Mat& K, const std::string& path, bool feedback = false)
-        : direct_(K, path), K_(K), feedback_(feedback) {}
+    FixedDepthTracker(const cv::Mat& K, const std::string& path, bool feedback = false,
+                      bool rotation_fallback = true)
+        : direct_(K, path), feedback_(feedback), rotation_fallback_(rotation_fallback) {
+        K.convertTo(K_, CV_64F);
+    }
 
     bool usedMap() const { return mapped_; }
     double correction() const { return correction_; }
@@ -35,6 +38,9 @@ public:
         }
         const auto& target = (feedback_ || use_last) ? last_ : reference;
         flow_ = false;
+        TrackStats scratch;
+        if (!stats) stats = &scratch;
+        *stats = {};
         if (!pose || target.pyramid.empty() || target.depth.empty() ||
             target.depth.valid.empty() || target.pyramid.front().size()!=frame.gray.size() ||
             target.depth.rho.size()!=frame.gray.size() || target.depth.valid.size()!=frame.gray.size())
@@ -73,24 +79,46 @@ public:
             }
         }
 
-        if (!used_map_primary &&
-            (!direct_.track(frame, target, prior, pose, stats) ||
-             (feedback_ && !plausible()))) {
-            if (!trackFlow(frame, target, pose, stats) ||
-                (feedback_ && !plausible())) {
-                // 单帧失败后先尝试跨帧跟踪。连续失败则以当前图像重新起段，
-                // 保留最后位姿作为局部坐标原点，缺失区间仍标为 LOST。
-                if (lost_ && !feedback_) {
-                    reference_id_ = reference.id;
-                    last_.T_wc = target.T_wc;
-                    last_.pyramid = {frame.gray};
-                    last_.depth = reference.depth;
-                    last_.scale = reference.scale;
+        if (!used_map_primary) {
+            const bool plane_ok = direct_.track(frame, target, prior, pose, stats) &&
+                                  (!feedback_ || plausible());
+            const double plane_angle = plane_ok
+                ? Eigen::AngleAxisd(target.T_wc.linear().transpose() * pose->linear()).angle()
+                : 0.0;
+            // 只在六自由度回退失败或明显转向时试旋转模型，避免正常平移时增加光流耗时。
+            const bool try_rotation = feedback_ && rotation_fallback_ &&
+                                      (!plane_ok || plane_angle > 0.025);
+            if (!plane_ok || try_rotation) {
+                SE3 flow_pose;
+                TrackStats flow_stats;
+                const bool flow_ok = trackFlow(frame, target, &flow_pose, &flow_stats,
+                                               try_rotation, plane_ok);
+                if (flow_ok && flow_stats.rotation_only) {
+                    *pose = flow_pose;
+                    *stats = flow_stats;
+                    remember(frame, reference, *pose);
+                    return true;
                 }
-                lost_ = true;
-                return false;
+                if (!plane_ok) {
+                    if (flow_ok) {
+                        *pose = flow_pose;
+                        *stats = flow_stats;
+                    }
+                    if (!flow_ok || (feedback_ && !plausible())) {
+                        // 跟丢后仍保留上一可信图像；不把失败位姿写入地图。
+                        if (lost_ && !feedback_) {
+                            reference_id_ = reference.id;
+                            last_.T_wc = target.T_wc;
+                            last_.pyramid = {frame.gray};
+                            last_.depth = reference.depth;
+                            last_.scale = reference.scale;
+                        }
+                        lost_ = true;
+                        return false;
+                    }
+                    flow_ = true;
+                }
             }
-            flow_ = true;
         }
         if (feedback_ && !used_map_primary) {
             // 只有收敛深度足够多时才用地图深度纠偏；少量点无法约束 6DoF，
@@ -116,25 +144,32 @@ public:
                 }
             }
         }
-        lost_ = false;
-        reference_id_ = reference.id;
-        last_.pyramid = {frame.gray};
-        last_.T_wc = *pose;
-        last_.depth = feedback_ ? plane_ : reference.depth;
-        last_.scale = reference.scale;
+        remember(frame, reference, *pose);
         return true;
     }
 
 private:
+    void remember(const Frame& frame, const Keyframe& reference, const SE3& pose) {
+        lost_ = false;
+        reference_id_ = reference.id;
+        last_.pyramid = {frame.gray};
+        last_.T_wc = pose;
+        last_.depth = feedback_ ? plane_ : reference.depth;
+        last_.scale = reference.scale;
+    }
+    bool trackRotation(const std::vector<cv::Point2f>& source,
+                       const std::vector<cv::Point2f>& current, cv::Size size,
+                       const Keyframe&, SE3*, TrackStats*) const;
+
     // 固定深度下视差会导致直接法失败。用双向光流筛选对应点，
     // 再通过几何内点估计相对位姿，不把失败的光度估计写入轨迹。
     bool trackFlow(const Frame& frame, const Keyframe& target,
-                   SE3* pose, TrackStats* stats) const;
+                   SE3* pose, TrackStats* stats, bool try_rotation, bool rotation_only) const;
 
     DirectTracker direct_;
     cv::Mat K_;
     DepthMap plane_;
-    bool feedback_, mapped_ = false;
+    bool feedback_, rotation_fallback_, mapped_ = false;
     double correction_ = 0;
     bool lost_ = false;
     bool flow_ = false;
