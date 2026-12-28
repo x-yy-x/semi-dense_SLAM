@@ -1,6 +1,8 @@
 #include <iostream>
 #include <opencv2/imgproc.hpp>
 #include "sdslam/frontend/tracker.h"
+#include "sdslam/core/geometry.h"
+#include "sdslam/frontend/detail/epipolar_residual.h"
 #include "sdslam/frontend/fixed_depth_tracker.h"
 
 #define CHECK(c) do { if (!(c)) { std::cerr << "FAIL " #c << '\n'; return 1; } } while(false)
@@ -25,6 +27,36 @@ int main() {
     sdslam::SE3 cr = sdslam::SE3::Identity();
     cr.translate(Eigen::Vector3d(0.048,-0.032,0.02));
     cr.rotate(Eigen::AngleAxisd(0.012,Eigen::Vector3d(1,2,-1).normalized()));
+    // 非等焦距、非零残差下，用中心差分验证完整的左扰动雅可比。
+    using sdslam::frontend_detail::epipolarResidual;
+    sdslam::frontend_detail::RayPair rays;
+    rays.reference = {0.2, -0.1, 1};
+    rays.current = (cr * (1.8 * rays.reference)).hnormalized().homogeneous();
+    Eigen::Matrix<double,6,1> jac, scratch;
+    double residual;
+    CHECK(epipolarResidual(cr, rays, 450, 470, residual, jac));
+    CHECK(std::abs(residual) < 1e-9);
+    rays.current.y() += 0.004;
+    CHECK(epipolarResidual(cr, rays, 450, 470, residual, jac));
+    CHECK(std::abs(residual) > 0.5);
+    for (int col = 0; col < 6; ++col) {
+        Eigen::Matrix<double,6,1> d = Eigen::Matrix<double,6,1>::Zero();
+        d[col] = 1e-7;
+        double plus, minus;
+        CHECK(epipolarResidual(sdslam::expSE3(d)*cr, rays, 450, 470, plus, scratch));
+        CHECK(epipolarResidual(sdslam::expSE3(-d)*cr, rays, 450, 470, minus, scratch));
+        CHECK(std::abs((plus-minus)/2e-7 - jac[col]) < 1e-5);
+    }
+    sdslam::SE3 scaled_cr = cr;
+    scaled_cr.translation() *= 1.6;
+    double scaled_residual;
+    CHECK(epipolarResidual(scaled_cr, rays, 450, 470, scaled_residual, scratch));
+    CHECK(std::abs(residual-scaled_residual) < 1e-9);
+    scaled_cr.translation().setZero();
+    CHECK(!epipolarResidual(scaled_cr, rays, 450, 470, scaled_residual, scratch));
+    scaled_cr.translation() = cr.linear() * rays.reference;
+    CHECK(!epipolarResidual(scaled_cr, rays, 450, 470, scaled_residual, scratch));
+
     cv::Mat H(3,3,CV_64F);
     for (int i=0;i<3;++i) for (int j=0;j<3;++j)
         H.at<double>(i,j)=cr.linear()(i,j)+(j==2 ? cr.translation()[i]/2 : 0);
@@ -56,6 +88,20 @@ int main() {
     CHECK(tracker.trackMapped(frame,ref,saved,&pose,&stats));
     CHECK(stats.n_pixels>=40 && stats.n_pixels<=31*23);
     CHECK((pose.translation()-saved.translation()).norm()<0.002);
+    // 联合对齐使用真实运动附近的先验。错误的平移方向必须能被图像纠正。
+    sdslam::DirectTracker multi(K,"config/frontend_multiview.yaml");
+    sdslam::SE3 prior = ref.T_wc * cr.inverse();
+    const sdslam::SE3 real_pose = prior;
+    prior.translation() += Eigen::Vector3d(0.002, 0.006, -0.002);
+    sdslam::SE3 joint;
+    CHECK(multi.trackMapped(frame, ref, prior, &joint, &stats));
+    CHECK((joint.translation()-real_pose.translation()).norm() <
+          (prior.translation()-real_pose.translation()).norm());
+    CHECK(Eigen::AngleAxisd(joint.linear().transpose()*real_pose.linear()).angle() < 0.005);
+    sdslam::Frame blank = frame;
+    blank.gray = cv::Mat(frame.gray.size(), CV_8U, cv::Scalar(128));
+    CHECK(!multi.trackMapped(blank, ref, prior, &joint, &stats));
+
     // 同一对图像，只有第二次允许读取稀疏收敛点。校正应该改善位移。
     sdslam::FixedDepthTracker cold(K,"config/frontend.yaml",true);
     sdslam::FixedDepthTracker feedback(K,"config/frontend.yaml",true);

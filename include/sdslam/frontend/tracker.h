@@ -35,6 +35,7 @@ private:
     // 的深度不确定度随运动放大项。
     double huber_, lambda_, max_error_, min_inliers_, min_visible_, pixel_noise_;
     bool motion_weight_ = false;
+    double epipolar_weight_ = 0.0;
     int iterations_, min_points_;
 };
 

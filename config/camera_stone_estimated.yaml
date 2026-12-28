@@ -1,0 +1,15 @@
+%YAML:1.0
+---
+# Estimated pinhole model for processed portrait video. Not device calibration.
+image_width: 720
+image_height: 1280
+camera_matrix: !!opencv-matrix
+   rows: 3
+   cols: 3
+   dt: d
+   data: [ 1140., 0., 359.5, 0., 1140., 639.5, 0., 0., 1. ]
+distortion_coefficients: !!opencv-matrix
+   rows: 1
+   cols: 5
+   dt: d
+   data: [ 0., 0., 0., 0., 0. ]

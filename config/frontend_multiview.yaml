@@ -1,0 +1,22 @@
+%YAML:1.0
+---
+# 前端参数。pyramid_levels 为金字塔层数，max_pixels 为每层参与跟踪的像素上限。
+pyramid_levels: 4
+max_pixels_per_level: 3000
+gradient_threshold: 10.0
+huber_delta: 10.0
+max_iterations: 10
+lm_lambda_init: 0.001
+# 有效投影数、可见比例、Huber 内点比例及灰度绝对误差上限
+# 手机流抖动/压缩噪声下适当放宽，减少直接法频繁退化到 FLOW。
+min_points: 25
+min_visible_ratio: 0.20
+min_inlier_ratio: 0.30
+max_mean_residual: 20.0
+# 灰度噪声标准差，与逆深度方差共同决定每个点的光度权重（默认 4.0）。
+pixel_noise: 4.0
+# 是否叠加 LSD-SLAM 的深度不确定度-运动耦合权重；默认关闭以保持 TUM 调优结果。
+motion_weight: 0
+
+# 双向光流的极线距离权重，单位为灰度值每像素。
+epipolar_weight: 32.0

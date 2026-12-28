@@ -1,8 +1,11 @@
 #include "sdslam/frontend/tracker.h"
 
 #include "sdslam/core/geometry.h"
+#include "sdslam/frontend/detail/epipolar_residual.h"
+#include <bitset>
 #include <Eigen/Cholesky>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/video/tracking.hpp>
 #include <cmath>
 #include <stdexcept>
 
@@ -26,6 +29,50 @@ struct System {
     double cost = 0, error = 0;
     int count = 0, inliers = 0;
 };
+
+using frontend_detail::RayPair;
+
+// 在全图独立提取角点，避免只用同一片半稠密深度反复验证自身。
+std::vector<RayPair> trackRays(const cv::Mat& ref, const cv::Mat& cur, const cv::Mat& K) {
+    std::vector<cv::Point2f> a, b, back;
+    cv::goodFeaturesToTrack(ref, a, 320, 0.004, 9);
+    if (a.size() < 40) return {};
+    std::vector<uchar> forward, reverse;
+    std::vector<float> error;
+    cv::calcOpticalFlowPyrLK(ref, cur, a, b, forward, error);
+    cv::calcOpticalFlowPyrLK(cur, ref, b, back, reverse, cv::noArray());
+    const auto ray = [&](cv::Point2f p) {
+        return Eigen::Vector3d((p.x-K.at<double>(0,2))/K.at<double>(0,0),
+                               (p.y-K.at<double>(1,2))/K.at<double>(1,1), 1);
+    };
+    std::vector<RayPair> tracks;
+    std::bitset<12> cells;
+    for (size_t i=0; i<a.size(); ++i) {
+        if (!forward[i] || !reverse[i] || !(error[i]<16) || !(cv::norm(back[i]-a[i])<0.9) ||
+            !(b[i].x>=2 && b[i].x<cur.cols-2 && b[i].y>=2 && b[i].y<cur.rows-2)) continue;
+        cells.set(4 * (3 * int(a[i].y) / ref.rows) + 4 * int(a[i].x) / ref.cols);
+        tracks.push_back({ray(a[i]), ray(b[i])});
+    }
+    if (tracks.size() < 40 || cells.count() < 3) return {};
+    return tracks;
+}
+
+// 按有效光度点数归一化两类观测，用 Cauchy 损失限制错误匹配的影响。
+void addEpipolar(const SE3& cr, const std::vector<RayPair>& tracks,
+                 const cv::Mat& K, double weight, System& sys) {
+    const double fx = K.at<double>(0,0), fy = K.at<double>(1,1);
+    const double gain = weight * weight * sys.count / tracks.size();
+    constexpr double sigma2 = 1.5 * 1.5;
+    for (const auto& pair : tracks) {
+        double r;
+        Eigen::Matrix<double,6,1> J;
+        if (!frontend_detail::epipolarResidual(cr, pair, fx, fy, r, J)) continue;
+        const double w = gain / (1 + r*r/sigma2);
+        sys.H.topLeftCorner<6,6>().noalias() += (w * J) * J.transpose();
+        sys.g.head<6>() += (w*r) * J;
+        sys.cost += 0.5 * gain * sigma2 * std::log1p(r*r/sigma2);
+    }
+}
 
 // 调用方确保坐标及相邻像素在图内。
 double sample(const cv::Mat& image, double u, double v) {
@@ -118,7 +165,9 @@ DirectTracker::DirectTracker(const cv::Mat& K, const std::string& path)
     int motion = 0;
     if (!fs["motion_weight"].empty()) fs["motion_weight"] >> motion;
     motion_weight_ = motion != 0;
+    if (!fs["epipolar_weight"].empty()) fs["epipolar_weight"] >> epipolar_weight_;
     if (!(huber_ > 0 && lambda_ > 0 && iterations_ > 0 && min_points_ >= 8 &&
+          std::isfinite(epipolar_weight_) && epipolar_weight_ >= 0 &&
           pixel_noise_ > 0 && (motion == 0 || motion == 1) &&
           min_visible_ > 0 && min_visible_ <= 1 && min_inliers_ > 0 &&
           min_inliers_ <= 1 && max_error_ > 0))
@@ -152,6 +201,12 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
     cv::GaussianBlur(frame.gray, blurred, cv::Size(5,5), 1.0);
     cv::buildPyramid(blurred, current, int(reference.pyramid.size())-1);
     Alignment state{prior.inverse()*ref.T_wc};
+    std::vector<RayPair> tracks;
+    // 与宿主间已有足够预测基线才启用几何项。初始化、纯旋转和光流不足时保留直接法。
+    if (mapped && epipolar_weight_ > 0 && ref.scale > 0 &&
+        state.cr.translation().norm() > 0.018 * ref.scale)
+        tracks = trackRays(ref.pyramid.front(), frame.gray, K_);
+    const SE3 rc_prior = state.cr.inverse();
     for (int l = int(current.size())-1; l >= 0; --l) {
         const auto& K = reference.intrinsics[l];
         std::vector<Sample> points;
@@ -181,7 +236,26 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
                               relative_sigma});
         }
         const int required = std::max(min_points_, int(std::ceil(min_visible_*points.size())));
-        System sys = evaluate(state, points, current[l], K, huber_, pixel_noise_, motion_weight_);
+        const auto objective = [&](const Alignment& a) {
+            System s = evaluate(a, points, current[l], K, huber_, pixel_noise_, motion_weight_);
+            if (!tracks.empty()) {
+                const double weight = epipolar_weight_ / (1 << l);
+                if (l < 2) addEpipolar(a.cr, tracks, K_, weight, s);
+                // 小基线时极线只约束方向。用运动预测限制突然切换到远处的局部极小值。
+                const SE3 delta = a.cr * rc_prior;
+                const Eigen::Vector3d rotation = logSO3(delta.linear());
+                // 近零扰动下采用单位雅可比，0.1 rad 或 0.1 个局部单位相当于 1 px。
+                const double wr = s.count * weight * weight * 100;
+                const double wt = wr / (ref.scale * ref.scale);
+                s.cost += 0.5 * (wr * rotation.squaredNorm() + wt * delta.translation().squaredNorm());
+                s.H.diagonal().head<3>().array() += wt;
+                s.H.diagonal().segment<3>(3).array() += wr;
+                s.g.head<3>() += wt * delta.translation();
+                s.g.segment<3>(3) += wr * rotation;
+            }
+            return s;
+        };
+        System sys = objective(state);
         if (sys.count < required) {
             if (l == 0) return false;
             continue;
@@ -193,7 +267,7 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
             const Vec8 d = H.ldlt().solve(-sys.g);
             if (!d.allFinite() || d.norm() < 1e-7) break;
             const auto trial = step(state,d);
-            const auto candidate = evaluate(trial,points,current[l],K,huber_,pixel_noise_,motion_weight_);
+            const auto candidate = objective(trial);
             if (trial.gain > 0.25 && trial.gain < 4 && candidate.count >= required &&
                 candidate.cost/candidate.count < sys.cost/sys.count) {
                 state = trial;
@@ -206,7 +280,9 @@ bool DirectTracker::align(const Frame& frame, const Keyframe& ref, const SE3& pr
         if (l == 0) {
             TrackStats result{sys.count,sys.error/sys.count,double(sys.inliers)/sys.count};
             if (stats) *stats = result;
-            // 无纹理或单向边缘不能约束全部运动分量，阻尼不能替代真实观测。
+            // 只用光度观测检查退化，防止运动先验让无纹理区域的 Hessian 假满秩。
+            if (!tracks.empty())
+                sys.H = evaluate(state, points, current[l], K, huber_, pixel_noise_, motion_weight_).H;
             if (result.mean_residual > max_error_ || result.inlier_ratio < min_inliers_ ||
                 sys.H.diagonal().minCoeff() <= 0) return false;
             const auto scale = sys.H.diagonal().cwiseSqrt().cwiseInverse().asDiagonal();
