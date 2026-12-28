@@ -9,6 +9,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include "sdslam/backend/global_ba.h"
+#include "sdslam/backend/depth_tracks.h"
 #include "sdslam/backend/orb_backend.h"
 #include "sdslam/backend/orb_loop_detector.h"
 #include "sdslam/backend/pose_graph.h"
@@ -149,6 +150,59 @@ int main() {
     keyframe.depth.valid = cv::Mat(480, 640, CV_8U, cv::Scalar(1));
     detector.extract(keyframe);
     CHECK(keyframe.orb_kps.size() > 50);
+
+    // 对同一平面绕行后再次观测，沿途估计累计漂移了约 5 px。
+    // 首帧锁定，闭环对齐应改善，试算不得修改共享地图。
+    {
+        std::vector<sdslam::KeyframePtr> keys;
+        std::vector<sdslam::Sim3PoseGraph::Edge> odometry;
+        for (int j=0; j<8; ++j) {
+            auto key=std::make_shared<sdslam::Keyframe>(keyframe);
+            key->id=j;
+            key->T_wc.translation().x()=0.0015*j;
+            if (j) {
+                sdslam::Sim3 step;
+                step.translation.x()=-0.0015;
+                odometry.push_back({j-1,j,step,1});
+            }
+            keys.push_back(key);
+        }
+        std::vector<sdslam::LoopEdge> edges{{7,0,sdslam::Sim3{},100}};
+        sdslam::BackendParams settings;
+        settings.max_ba_points_per_keyframe=100;
+        settings.paired_planes=true;
+        std::vector<sdslam::Sim3> output;
+        sdslam::Sim3PoseGraph::Result report;
+        const auto joint=sdslam::refineDepthTracks(keys,odometry,edges,intrinsics,
+                                                  settings,output,report);
+        CHECK(joint && joint->applied && joint->final_cost<joint->initial_cost);
+        CHECK(output.front().translation.isZero());
+        CHECK(output.back().translation.norm()<keys.back()->T_wc.translation().norm());
+        CHECK(std::abs(keys.back()->T_wc.translation().x()-0.0105)<1e-10);
+        // 中间三帧观察另一面，位姿估计带有偏转。与关闭平面约束时比较，
+        // 确认两面法向更接近平行，且依然保留正背面之间的厚度。
+        for (int j=2; j<=4; ++j) {
+            keys[j]->T_wc.linear()=Eigen::AngleAxisd(std::acos(-1.)+0.10,
+                Eigen::Vector3d::UnitY()).toRotationMatrix();
+            keys[j]->T_wc.translation().z()=2.15;
+        }
+        for (size_t j=1; j<keys.size(); ++j)
+            odometry[j-1].measurement=sdslam::relativeSim3(
+                sdslam::sim3FromSE3(keys[j-1]->T_wc,1),sdslam::sim3FromSE3(keys[j]->T_wc,1));
+        settings.paired_planes=false;
+        auto plain=sdslam::refineDepthTracks(keys,odometry,edges,intrinsics,settings,output,report);
+        CHECK(plain && plain->applied);
+        const double original=output[3].rotation(2,2);
+        settings.paired_planes=true;
+        auto paired=sdslam::refineDepthTracks(keys,odometry,edges,intrinsics,settings,output,report);
+        CHECK(paired && paired->applied);
+        CHECK(output[3].rotation(2,2)<original-1e-5);
+        CHECK(output[3].transform(Eigen::Vector3d::UnitZ()).z()>1.05);
+
+        // 没有双向光流支持时不能仅靠几何先验报告闭环成功。
+        keys.back()->pyramid[0]=cv::Mat(texture.size(),CV_8U,cv::Scalar(100));
+        CHECK(!sdslam::refineDepthTracks(keys,odometry,edges,intrinsics,settings,output,report));
+    }
 
     // 回环检测：用两组已知相机位姿投影同一批 3D 点，构造描述子与深度图，
     // 检测器应找回闭环并估计出接近真值的 Sim(3)。

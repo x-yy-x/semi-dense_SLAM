@@ -41,6 +41,7 @@ private:
     Sim3PoseGraph::Result last_result_;
     size_t accepted_loops_ = 0;
     bool last_applied_ = false;
+    std::optional<BAStats> depth_ba_;
 };
 
 }  // namespace sdslam

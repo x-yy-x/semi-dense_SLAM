@@ -1,0 +1,17 @@
+%YAML:1.0
+---
+# 仅使用几何验证过的回环。联合优化相机、局部尺度和匹配点深度。
+orb_features: 500
+ratio: 0.75
+min_matches: 40
+min_inliers: 25
+min_gap: 20
+min_3d_pairs: 20
+ransac_threshold: 0.05
+huber_delta: 1.0
+max_iterations: 9
+enable_global_ba: 1
+refine_depth_tracks: 1
+# 仅适合环拍具有两块近似平行主表面的板状物体；普通场景应设为 0。
+paired_planes: 1
+max_ba_points_per_keyframe: 240

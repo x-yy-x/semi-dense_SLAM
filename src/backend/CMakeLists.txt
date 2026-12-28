@@ -1,6 +1,7 @@
 add_library(sdslam_backend STATIC
     backend.cpp
     global_ba.cpp
+    depth_tracks.cpp
     orb_backend.cpp
     orb_loop_detector.cpp
     pose_graph.cpp

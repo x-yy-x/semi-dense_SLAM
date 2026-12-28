@@ -124,6 +124,12 @@ BackendParams loadBackendParams(const std::string& path) {
     int enable_global_ba = params.enable_global_ba ? 1 : 0;
     readNode(storage, "enable_global_ba", &enable_global_ba);
     params.enable_global_ba = enable_global_ba != 0;
+    int refine = 0;
+    readNode(storage, "refine_depth_tracks", &refine);
+    params.refine_depth_tracks = refine != 0;
+    int planes = 0;
+    readNode(storage, "paired_planes", &planes);
+    params.paired_planes = planes != 0;
     readNode(storage, "max_ba_points_per_keyframe",
              &params.max_ba_points_per_keyframe);
     return params;

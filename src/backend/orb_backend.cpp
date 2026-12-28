@@ -11,6 +11,7 @@
 #include <opencv2/features2d.hpp>
 
 #include "sdslam/backend/global_ba.h"
+#include "sdslam/backend/depth_tracks.h"
 
 namespace sdslam {
 namespace {
@@ -186,6 +187,23 @@ void OrbBackend::optimize() {
         return;
     }
 
+    // 联合优化以原始里程计为先验，避免先写回一次有偏的回环，再从错误位置开始 BA。
+    if (params_.enable_global_ba && params_.refine_depth_tracks) {
+        std::vector<Sim3> proposed;
+        depth_ba_ = refineDepthTracks(keyframes_, vo_edges_, loop_edges_, intrinsics_,
+                                      params_, proposed, last_result_);
+        last_applied_ = depth_ba_ && depth_ba_->applied &&
+                        preservesLocalMap(keyframes_, proposed, intrinsics_);
+        if (!last_applied_) {
+            depth_ba_.reset();
+            loop_edges_.resize(accepted_loops_);
+            return;
+        }
+        for (size_t i = 0; i < keyframes_.size(); ++i) applyPose(proposed[i], keyframes_[i].get());
+        accepted_loops_ = loop_edges_.size();
+        return;
+    }
+
     Sim3PoseGraph graph;
     for (const auto& keyframe : keyframes_) {
         graph.addNode(keyframe->id, sim3Of(*keyframe));
@@ -224,6 +242,8 @@ std::optional<BAStats> OrbBackend::globalBundleAdjustment() {
     if (!params_.enable_global_ba || keyframes_.size() < 3) {
         return std::nullopt;
     }
+
+    if (params_.refine_depth_tracks) return depth_ba_;
 
     BAProblem problem;
     problem.poses.reserve(keyframes_.size());

@@ -49,6 +49,8 @@ struct BackendParams {
     int max_iterations = 30;
     bool enable_global_ba = false;
     int max_ba_points_per_keyframe = 300;
+    bool refine_depth_tracks = false;
+    bool paired_planes = false;
 };
 
 // 从 YAML 读取相机内参；文件或字段缺失时按图像尺寸给默认值。
