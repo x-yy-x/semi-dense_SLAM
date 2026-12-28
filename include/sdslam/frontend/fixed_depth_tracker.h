@@ -61,14 +61,19 @@ public:
         // 参考关键帧真实深度足够时，按论文思路优先直接对齐参考帧深度图，
         // 并使用逆深度不确定性加权；失败时再回退单位平面帧间跟踪/光流。
         bool used_map_primary = false;
+        bool rejected_motion = false;
+        // 仅对联合跟踪启用相邻帧核验，通用直接法保留原先的回退逻辑。
+        const bool verify = direct_.multiviewEnabled() && converged_depth >= 300;
         if (feedback_ && converged_depth >= 300) {
             SE3 map_pose;
             TrackStats map_stats;
             if (direct_.trackMapped(frame, reference, prior, &map_pose,
                                     &map_stats)) {
                 const SE3 step = last_.T_wc.inverse() * map_pose;
-                if (step.translation().norm() < 0.15 * target.scale &&
-                    Eigen::AngleAxisd(step.rotation()).angle() < 0.25) {
+                const bool bounded = step.translation().norm() < 0.15 * target.scale &&
+                                     Eigen::AngleAxisd(step.rotation()).angle() < 0.25;
+                rejected_motion = verify && (!bounded || !consistentMotion(frame, reference, map_pose));
+                if (bounded && !rejected_motion) {
                     correction_ = step.translation().norm();
                     mapped_ = true;
                     flow_ = false;
@@ -80,8 +85,11 @@ public:
         }
 
         if (!used_map_primary) {
-            const bool plane_ok = direct_.track(frame, target, prior, pose, stats) &&
-                                  (!feedback_ || plausible());
+            // 可疑的地图步长可能来自错误速度外推，从上一帧重新估计短基线运动。
+            const SE3& seed = rejected_motion ? target.T_wc : prior;
+            const bool plane_ok = direct_.track(frame, target, seed, pose, stats) &&
+                                  (!feedback_ || plausible()) &&
+                                  (!verify || consistentMotion(frame, reference, *pose));
             const double plane_angle = plane_ok
                 ? Eigen::AngleAxisd(target.T_wc.linear().transpose() * pose->linear()).angle()
                 : 0.0;
@@ -120,7 +128,7 @@ public:
                 }
             }
         }
-        if (feedback_ && !used_map_primary) {
+        if (feedback_ && !used_map_primary && !rejected_motion) {
             // 只有收敛深度足够多时才用地图深度纠偏；少量点无法约束 6DoF，
             // 原地环视时会在每帧给出虚假平移并累积成很远的轨迹漂移。
             if (converged_depth >= 300) {
@@ -134,7 +142,8 @@ public:
                     const double angle =
                         Eigen::AngleAxisd(delta.rotation()).angle();
                     // 单位深度下拒绝与相邻帧估计明显冲突的局部极小值。
-                    if (translation < 0.03 * reference.scale && angle < 0.03) {
+                    if (translation < 0.03 * reference.scale && angle < 0.03 &&
+                        (!verify || consistentMotion(frame, reference, aligned))) {
                         correction_ = translation;
                         mapped_ = true;
                         flow_ = false;
@@ -157,6 +166,7 @@ private:
         last_.depth = feedback_ ? plane_ : reference.depth;
         last_.scale = reference.scale;
     }
+    bool consistentMotion(const Frame&, const Keyframe&, const SE3&) const;
     bool trackRotation(const std::vector<cv::Point2f>& source,
                        const std::vector<cv::Point2f>& current, cv::Size size,
                        const Keyframe&, SE3*, TrackStats*) const;

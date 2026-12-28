@@ -127,6 +127,32 @@ int main() {
     CHECK((corrected.translation()-expected).norm() < 0.001);
     ref.scale = 1.0;
 
+    // 重复纹理上偏移一整个周期仍能通过关键帧光度对齐，但相邻帧没有移动。
+    // 地图估计应被否决，从上一可信位姿重新对齐，不能把这个假速度传给下一帧。
+    sdslam::Keyframe repeated = ref;
+    repeated.pyramid = {cv::repeat(texture(cv::Rect(0,0,32,480)), 1, 20)};
+    repeated.depth.valid = cv::Mat(texture.size(),CV_8U,cv::Scalar(1));
+    sdslam::Frame stationary;
+    stationary.gray = repeated.pyramid.front().clone();
+    sdslam::SE3 wrong = repeated.T_wc;
+    wrong.translate(Eigen::Vector3d(32.0*2/450,0,0));
+    CHECK(multi.trackMapped(stationary,repeated,wrong,&pose,&stats));
+    CHECK((pose.translation()-repeated.T_wc.translation()).norm() > 0.1);
+    sdslam::FixedDepthTracker guarded(K,"config/frontend_multiview.yaml",true);
+    CHECK(guarded.track(stationary,repeated,repeated.T_wc,&pose,&stats));
+    CHECK(guarded.track(stationary,repeated,wrong,&pose,&stats));
+    CHECK(!guarded.usedMap());
+    CHECK((pose.translation()-repeated.T_wc.translation()).norm() < 0.001);
+
+    // 真实快速平移有光流支持，不能按绝对步长截断。
+    sdslam::FixedDepthTracker moving(K,"config/frontend_multiview.yaml",true);
+    shift.at<double>(0,2) = 12;
+    cv::warpPerspective(texture,frame.gray,shift,texture.size(),cv::INTER_LINEAR,cv::BORDER_REFLECT);
+    sdslam::SE3 moving_prior = ref.T_wc;
+    moving_prior.translate(Eigen::Vector3d(-24.0/450,0,0));
+    CHECK(moving.track(frame,ref,moving_prior,&pose,&stats) && moving.usedMap());
+    CHECK((pose.translation()-moving_prior.translation()).norm() < 0.001);
+
     // 无地图深度、恒定相机中心，低对比度纹理下仅恢复旋转。
     sdslam::FixedDepthTracker turning(K,"config/frontend.yaml",true);
     ref.depth.valid.setTo(2);

@@ -9,6 +9,58 @@
 
 namespace sdslam {
 
+// 用前一帧到当前帧的光流独立检查大步长。参考关键帧可能早于上一帧，
+// 因此同一批地图点要分别投影到上帧和候选位姿，不能直接把宿主像素当作上帧像素。
+bool FixedDepthTracker::consistentMotion(const Frame& frame, const Keyframe& ref,
+                                          const SE3& candidate) const {
+    const SE3 step = candidate.inverse() * last_.T_wc;
+    if (step.translation().norm() < 0.01 * ref.scale &&
+        Eigen::AngleAxisd(step.linear()).angle() < 0.01) return true;
+
+    const double fx = K_.at<double>(0,0), fy = K_.at<double>(1,1);
+    const double cx = K_.at<double>(0,2), cy = K_.at<double>(1,2);
+    const auto project = [&](const Eigen::Vector3d& p) {
+        return cv::Point2f(float(fx*p.x()/p.z()+cx), float(fy*p.y()/p.z()+cy));
+    };
+    const SE3 previous = last_.T_wc.inverse() * ref.T_wc;
+    std::vector<cv::Point> valid;
+    cv::findNonZero(ref.depth.valid == 1, valid);
+    std::vector<cv::Point2f> from, predicted, rotated, measured, back;
+    // 固定步长可能恰好是图像行宽的整数倍，打乱后取可复现的子集。
+    std::shuffle(valid.begin(), valid.end(), std::mt19937(391));
+    if (valid.size() > 240) valid.resize(240);
+    for (const auto& px : valid) {
+        const double rho = ref.depth.rho.at<float>(px);
+        if (!(rho > 0)) continue;
+        const Eigen::Vector3d ray((px.x-cx)/fx, (px.y-cy)/fy, 1);
+        const Eigen::Vector3d a = previous * (ray * (ref.scale/rho));
+        const Eigen::Vector3d b = step * a;
+        const Eigen::Vector3d r = step.linear()*a;
+        if (a.z() <= 0 || b.z() <= 0 || r.z() <= 0) continue;
+        const auto p = project(a);
+        if (p.x < 4 || p.y < 4 || p.x >= frame.gray.cols-4 || p.y >= frame.gray.rows-4) continue;
+        from.push_back(p);
+        predicted.push_back(project(b));
+        rotated.push_back(project(r));
+    }
+    if (from.size() < 24) return false;
+    const auto& prev = last_.pyramid.front();
+    std::vector<uchar> ok, reverse;
+    std::vector<float> error;
+    cv::calcOpticalFlowPyrLK(prev,frame.gray,from,measured,ok,error);
+    cv::calcOpticalFlowPyrLK(frame.gray,prev,measured,back,reverse,cv::noArray());
+    int reliable = 0, agree = 0;
+    for (size_t i=0; i<from.size(); ++i) {
+        if (!ok[i] || !reverse[i] || error[i] > 20 || cv::norm(back[i]-from[i]) > 1) continue;
+        ++reliable;
+        // 近似平面上过大的转动和平移可能互相抵消。此时小重投影误差并不可靠。
+        const double motion = cv::norm(measured[i]-from[i]);
+        if (cv::norm(measured[i]-predicted[i]) < 2.0 &&
+            cv::norm(rotated[i]-from[i]) < 4*motion + 2.0) ++agree;
+    }
+    return reliable >= 24 && agree*2 > reliable;
+}
+
 bool FixedDepthTracker::trackRotation(const std::vector<cv::Point2f>& source_pixels,
                                       const std::vector<cv::Point2f>& pixels,
                                       cv::Size size, const Keyframe& target,

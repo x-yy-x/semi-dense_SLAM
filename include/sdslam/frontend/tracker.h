@@ -27,6 +27,7 @@ public:
                SE3* pose, TrackStats* stats) override;
     // 建图种子的像素与预处理选点不一定重合。
     bool trackMapped(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*);
+    bool multiviewEnabled() const { return epipolar_weight_ > 0; }
 private:
     bool align(const Frame&, const Keyframe&, const SE3&, SE3*, TrackStats*, bool);
     cv::Mat K_;
