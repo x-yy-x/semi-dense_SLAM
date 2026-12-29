@@ -1,0 +1,20 @@
+%YAML:1.0
+---
+# 仅使用几何验证过的回环。联合优化相机、局部尺度和匹配点深度。
+orb_features: 500
+ratio: 0.75
+min_matches: 40
+min_inliers: 25
+min_gap: 20
+min_3d_pairs: 20
+ransac_threshold: 0.05
+huber_delta: 1.0
+max_iterations: 9
+enable_global_ba: 1
+refine_depth_tracks: 1
+# 保留石头各面的实测倾角，不施加相向面平行先验。
+paired_planes: 0
+max_ba_points_per_keyframe: 240
+
+# 将有双向光流和目标深度支持的对应加入联合优化。
+surface_depth_weight: 100.0

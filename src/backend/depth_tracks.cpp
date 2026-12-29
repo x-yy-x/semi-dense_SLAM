@@ -17,6 +17,7 @@ struct Observation {
     Eigen::Vector2d pixel;
     bool loop;
     bool prior=false;
+    double target_depth=0;
 };
 struct Landmark {
     int host;
@@ -31,9 +32,33 @@ Eigen::Vector2d project(const CameraIntrinsics& k, const Vec3& p) {
     return {k.fx*p.x()/p.z()+k.cx, k.fy*p.y()/p.z()+k.cy};
 }
 
+// 只在光流落点附近有至少两个低不确定度的样本，且未跨越明显深度边缘时取值。
+double reliableDepth(const DepthMap& depth, const cv::Point2f& p) {
+    constexpr double radius = 2.0;
+    const int x0 = int(std::ceil(p.x - radius)), x1 = int(std::floor(p.x + radius));
+    const int y0 = int(std::ceil(p.y - radius)), y1 = int(std::floor(p.y + radius));
+    double sum = 0, weight = 0, lo = INFINITY, hi = 0;
+    int count = 0;
+    for (int y = y0; y <= y1; ++y) {
+        for (int x = x0; x <= x1; ++x) {
+            const double r2 = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+            if (r2 > radius * radius || depth.valid.at<uchar>(y, x) != 1) continue;
+            const double rho = depth.rho.at<float>(y, x), sigma = depth.sigma.at<float>(y, x);
+            if (!(rho > 0 && sigma > 0 && sigma <= .035 * rho) || !std::isfinite(rho)) continue;
+            const double w = 1.0 / (0.25 + r2);
+            sum += w / rho;
+            weight += w;
+            lo = std::min(lo, rho);
+            hi = std::max(hi, rho);
+            ++count;
+        }
+    }
+    return count >= 2 && hi <= 1.04 * lo ? sum / weight : 0;
+}
+
 // 几何初值仅用作光流搜索中心，残差的目标来自另一张图的实际观测。
 int connect(const std::vector<KeyframePtr>& keys, const CameraIntrinsics& k, int a, int b,
-            const Sim3& seed, bool loop, std::vector<Landmark>& points) {
+            const Sim3& seed, bool loop, bool use_depth, std::vector<Landmark>& points) {
     const auto& source = keys[a]->pyramid.front();
     const auto& dest = keys[b]->pyramid.front();
     const auto inside = [&](const cv::Point2f& p) {
@@ -68,7 +93,8 @@ int connect(const std::vector<KeyframePtr>& keys, const CameraIntrinsics& k, int
     }
     if (good.size()<20) return 0;
     for (auto i : good)
-        points[index[i]].views.push_back({b,{to[i].x,to[i].y},loop});
+        points[index[i]].views.push_back({b,{to[i].x,to[i].y},loop,false,
+                                          use_depth ? reliableDepth(keys[b]->depth, to[i]) : 0});
     return int(good.size());
 }
 
@@ -138,9 +164,11 @@ struct Cost {
 // 每个点只有一个深度未知量。先消元，线性系统中仅保留相机块。
 Cost evaluate(const std::vector<Sim3>& poses, const std::vector<Sim3>& base,
               const CameraIntrinsics& k, std::vector<Landmark>& points,
-              const std::vector<Pair>& pairs, double huber, Eigen::MatrixXd* H=nullptr, Eigen::VectorXd* g=nullptr) {
+              const std::vector<Pair>& pairs, double huber, double surface_weight,
+              Eigen::MatrixXd* H=nullptr, Eigen::VectorXd* g=nullptr) {
     Cost cost;
     for (auto& p : points) {
+        const Vec3 raw = poses[p.host].transform(p.local);
         const Vec3 adjusted = poses[p.host].transform(p.local*std::exp(p.log_depth));
         constexpr double depth_weight = 100;  // 对数深度先验标准差 0.1
         cost.total += depth_weight*p.log_depth*p.log_depth;
@@ -151,7 +179,7 @@ Cost evaluate(const std::vector<Sim3>& poses, const std::vector<Sim3>& base,
             p.cross.emplace_back(7*p.host,V7::Zero());
         }
         for (auto& obs : p.views) {
-            const Vec3 world = obs.prior ? poses[p.host].transform(p.local) : adjusted;
+            const Vec3& world = obs.prior ? raw : adjusted;
             const auto& cam = poses[obs.camera];
             const Vec3 q = cam.rotation.transpose()*(world-cam.translation);
             if (!(q.z()>1e-8)) return {INFINITY,INFINITY};
@@ -162,6 +190,32 @@ Cost evaluate(const std::vector<Sim3>& poses, const std::vector<Sim3>& base,
             const double penalty = obs.prior ? trust*e*e : (e<=delta ? e*e : delta*(2*e-delta));
             cost.total+=penalty;
             if (obs.loop) cost.loops+=penalty;
+            if (obs.target_depth > 0) {
+                // 使用实际会导出的两帧原始深度。稀疏地标的深度变量不能吸收这项误差。
+                // qz / scale_b 与目标局部深度比较，整个地图的 Sim(3) 变换不会改变残差。
+                const double z = cam.rotation.col(2).dot(raw - cam.translation);
+                if (!(z > 1e-8)) return {INFINITY, INFINITY};
+                const double dz = surface_weight * std::log(z / (cam.scale * obs.target_depth));
+                const double delta_z = surface_weight * 0.025;
+                const double e_z = std::abs(dz);
+                const double wz = e_z <= delta_z ? 1.0 : delta_z / e_z;
+                const double loss = e_z <= delta_z ? dz * dz : delta_z * (2 * e_z - delta_z);
+                cost.total += loss;
+                if (H) {
+                    const Eigen::RowVector3d Jz = (surface_weight / z) * cam.rotation.col(2).transpose();
+                    V7 a_z;
+                    a_z.head<3>() = Jz.transpose();
+                    a_z.segment<3>(3) = (-Jz * skew(raw)).transpose();
+                    a_z[6] = Jz.dot(raw);
+                    // 两个相机同用世界系左扰动，目标相机雅可比取反。
+                    const int a = 7 * p.host, b = 7 * obs.camera;
+                    const M7 Bz = wz * a_z * a_z.transpose();
+                    const V7 vz = wz * dz * a_z;
+                    H->block<7,7>(a,a) += Bz; H->block<7,7>(b,b) += Bz;
+                    H->block<7,7>(a,b) -= Bz; H->block<7,7>(b,a) -= Bz;
+                    g->segment<7>(a) += vz; g->segment<7>(b) -= vz;
+                }
+            }
             if (!H) continue;
             const double w = obs.prior ? trust : (e<=delta ? 1.0 : delta/e);
             Eigen::Matrix<double,2,3> D;
@@ -234,12 +288,19 @@ std::optional<BAStats> refineDepthTracks(
     const int n=int(keys.size());
     if (n<3 || n>250 || loops.empty() || odometry.size()+1!=keys.size() ||
         params.max_ba_points_per_keyframe<20 || !(params.huber_delta>0)) return std::nullopt;
+    const double surface_weight = params.surface_depth_weight;
+    if (!std::isfinite(surface_weight) || surface_weight < 0) return std::nullopt;
+    const bool use_depth = surface_weight > 0;
     std::vector<Sim3> base;
     std::map<int,int> index;
     solution.clear();
     for (int a=0; a<n; ++a) {
         const auto& key=*keys[a];
         if (key.pyramid.empty() || key.pyramid.front().empty() || key.depth.empty()) return std::nullopt;
+        if (use_depth && (key.depth.rho.type() != CV_32FC1 || key.depth.sigma.type() != CV_32FC1 ||
+            key.depth.valid.type() != CV_8UC1 || key.depth.rho.size() != key.pyramid.front().size() ||
+            key.depth.sigma.size() != key.depth.rho.size() || key.depth.valid.size() != key.depth.rho.size()))
+            return std::nullopt;
         index[key.id]=a;
         solution.push_back(sim3FromSE3(key.T_wc,key.scale));
         base.push_back(a ? base.back()*odometry[a-1].measurement.inverse() : solution[0]);
@@ -278,14 +339,14 @@ std::optional<BAStats> refineDepthTracks(
         for (int d : {-4,-2,-1,1,2,4}) {
             const int b=a+d;
             if (b<0 || b>=n) continue;
-            connect(keys,k,a,b,relativeSim3(base[a],base[b]),false,batch);
+            connect(keys,k,a,b,relativeSim3(base[a],base[b]),false,use_depth,batch);
         }
         for (const auto& edge : loops) {
             const int f=index.at(edge.from), t=index.at(edge.to);
             if (a!=f && a!=t) continue;
             const int b=a==f?t:f;
             if (std::abs(b-a)<=4) continue;
-            const int count=connect(keys,k,a,b,a==f?edge.T_from_to:edge.T_from_to.inverse(),true,batch);
+            const int count=connect(keys,k,a,b,a==f?edge.T_from_to:edge.T_from_to.inverse(),true,use_depth,batch);
             if (&edge==&loops.back()) latest+=count;
         }
         for (auto& p : batch) if (!p.views.empty()) {
@@ -299,7 +360,7 @@ std::optional<BAStats> refineDepthTracks(
     stats.points=int(std::count_if(points.begin(),points.end(),[](const Landmark& p) {
         return std::any_of(p.views.begin(),p.views.end(),[](const Observation& v){return !v.prior;});
     }));
-    const auto initial=evaluate(solution,base,k,points,pairs,params.huber_delta);
+    const auto initial=evaluate(solution,base,k,points,pairs,params.huber_delta,surface_weight);
     report.initial_cost=stats.initial_cost=initial.total;
     auto best=initial;
     double lambda=2e-5;
@@ -307,7 +368,7 @@ std::optional<BAStats> refineDepthTracks(
     for (int iter=0;iter<params.max_iterations;++iter) {
         Eigen::MatrixXd H=Eigen::MatrixXd::Zero(dim,dim);
         Eigen::VectorXd g=Eigen::VectorXd::Zero(dim);
-        evaluate(solution,base,k,points,pairs,params.huber_delta,&H,&g);
+        evaluate(solution,base,k,points,pairs,params.huber_delta,surface_weight,&H,&g);
         H.diagonal()*=1+lambda;
         Eigen::VectorXd step=Eigen::VectorXd::Zero(dim);
         step.tail(dim-7)=H.bottomRightCorner(dim-7,dim-7).ldlt().solve(-g.tail(dim-7));
@@ -322,7 +383,7 @@ std::optional<BAStats> refineDepthTracks(
             for (const auto& [offset,cross] : p.cross) v+=cross.dot(step.segment<7>(offset));
             p.log_depth-=std::clamp(v/p.h,-0.2,0.2);
         }
-        const auto next=evaluate(trial,base,k,points,pairs,params.huber_delta);
+        const auto next=evaluate(trial,base,k,points,pairs,params.huber_delta,surface_weight);
         ++report.iterations;
         if (next.total<best.total) {
             solution.swap(trial);

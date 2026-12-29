@@ -51,6 +51,7 @@ struct BackendParams {
     int max_ba_points_per_keyframe = 300;
     bool refine_depth_tracks = false;
     bool paired_planes = false;
+    double surface_depth_weight = 0.0;  // 观测间对数深度差到像素残差的比例。
 };
 
 // 从 YAML 读取相机内参；文件或字段缺失时按图像尺寸给默认值。

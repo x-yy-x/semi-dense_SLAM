@@ -179,6 +179,38 @@ int main() {
         CHECK(output.front().translation.isZero());
         CHECK(output.back().translation.norm()<keys.back()->T_wc.translation().norm());
         CHECK(std::abs(keys.back()->T_wc.translation().x()-0.0105)<1e-10);
+        // 各宿主保存不同的局部单位。两套深度的原始世界 Z 应一致，
+        // 且优化只能修正 Sim(3)，不能把任务交给不会写回的稀疏地标。
+        auto scaled_keys = keys;
+        for (size_t j = 0; j < scaled_keys.size(); ++j) {
+            scaled_keys[j] = std::make_shared<sdslam::Keyframe>(*keys[j]);
+            auto& depth = scaled_keys[j]->depth;
+            depth.rho = cv::Mat(texture.size(), CV_32F, cv::Scalar(1.0 + 0.007 * j));
+            depth.sigma = cv::Mat(texture.size(), CV_32F, cv::Scalar(0.005));
+        }
+        const auto band_error = [&](const std::vector<sdslam::Sim3>& poses) {
+            double cost = 0;
+            for (size_t j = 0; j < poses.size(); ++j) {
+                const auto point = poses[j].transform(
+                    Eigen::Vector3d::UnitZ() / (1.0 + 0.007 * j));
+                cost += std::abs(point.z() - 1.0);
+            }
+            return cost;
+        };
+        settings.paired_planes = false;
+        const auto no_depth = sdslam::refineDepthTracks(scaled_keys, odometry, edges,
+                                                      intrinsics, settings, output, report);
+        CHECK(no_depth && no_depth->applied);
+        const double error_without_depth = band_error(output);
+        settings.surface_depth_weight = 100.0;
+        const auto with_depth = sdslam::refineDepthTracks(scaled_keys, odometry, edges,
+                                                        intrinsics, settings, output, report);
+        CHECK(with_depth && with_depth->applied);
+        CHECK(band_error(output) < 0.85 * error_without_depth);
+        CHECK(std::abs(scaled_keys.back()->depth.rho.at<float>(0, 0) - 1.049f) < 1e-6);
+        CHECK(scaled_keys.back()->scale == 1);
+        settings.surface_depth_weight = 0.0;
+
         // 中间三帧观察另一面，位姿估计带有偏转。与关闭平面约束时比较，
         // 确认两面法向更接近平行，且依然保留正背面之间的厚度。
         for (int j=2; j<=4; ++j) {

@@ -130,6 +130,7 @@ BackendParams loadBackendParams(const std::string& path) {
     int planes = 0;
     readNode(storage, "paired_planes", &planes);
     params.paired_planes = planes != 0;
+    readNode(storage, "surface_depth_weight", &params.surface_depth_weight);
     readNode(storage, "max_ba_points_per_keyframe",
              &params.max_ba_points_per_keyframe);
     return params;
